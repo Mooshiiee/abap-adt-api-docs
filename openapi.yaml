@@ -1,0 +1,1472 @@
+openapi: 3.0.3
+
+info:
+  title: SAP ABAP Development Tools (ADT) REST API
+  description: |
+    Reverse-engineered OpenAPI specification for the SAP ADT REST interface.
+    SAP does not publish an official spec — this was derived from the open-source
+    TypeScript client at https://github.com/marcellourbani/abap-adt-api.
+
+    ## Authentication
+
+    All requests require a valid session established via the login flow:
+    1. Send `GET /sap/bc/adt/compatibility/graph` with `Authorization: Basic ...`
+       and `x-csrf-token: fetch`.
+    2. The response sets a session cookie (`SAP_SESSIONID_*`) and returns
+       the CSRF token in the `x-csrf-token` response header.
+    3. Subsequent requests carry the session cookie and the CSRF token
+       (required for POST/PUT/DELETE).
+
+    ## Session Modes
+
+    The `X-sap-adt-sessiontype` header controls session behaviour:
+    - `stateless` — default, safe for reads.
+    - `stateful` — required for any write (lock → edit → unlock cycle).
+
+    ## Response Format
+
+    Almost all responses are **XML**, not JSON. Content-Type is typically
+    `application/xml` or a SAP-specific vendor MIME type.
+  version: "1.0.0"
+  contact:
+    name: Reverse-engineered from abap-adt-api
+    url: https://github.com/marcellourbani/abap-adt-api
+  license:
+    name: MIT
+
+servers:
+  - url: "http://{host}:{port}"
+    description: SAP ECC / S/4HANA application server
+    variables:
+      host:
+        default: vhcalnplci.example.com
+      port:
+        default: "8000"
+
+tags:
+  - name: session
+    description: Authentication and session management
+  - name: discovery
+    description: Service discovery and compatibility
+  - name: repository
+    description: Repository navigation and node contents
+  - name: objects
+    description: ABAP object metadata and source code
+  - name: search
+    description: Object search and path resolution
+  - name: locking
+    description: Object locking (required before writes)
+  - name: activation
+    description: Object activation
+  - name: transports
+    description: Change and Transport System (CTS)
+  - name: syntax
+    description: Syntax checking and code analysis
+  - name: revisions
+    description: Object revision history
+  - name: abapgit
+    description: abapGit repository integration
+  - name: ddic
+    description: Data Dictionary objects
+
+# ---------------------------------------------------------------------------
+# Security Schemes
+# ---------------------------------------------------------------------------
+components:
+  securitySchemes:
+    BasicAuth:
+      type: http
+      scheme: basic
+      description: |
+        Standard HTTP Basic Auth. Credentials sent only on the login request
+        to obtain the session cookie and CSRF token.
+    BearerAuth:
+      type: http
+      scheme: bearer
+      description: OAuth2 Bearer token (alternative to Basic Auth).
+    CsrfToken:
+      type: apiKey
+      in: header
+      name: x-csrf-token
+      description: |
+        CSRF protection token. Send `fetch` on login; use the value returned
+        in the response header for all subsequent mutating requests.
+    SessionCookie:
+      type: apiKey
+      in: cookie
+      name: SAP_SESSIONID_XXX_000
+      description: |
+        Session cookie set by SAP after successful authentication.
+        The exact cookie name encodes the system ID and client number.
+
+  # -------------------------------------------------------------------------
+  # Reusable Parameters
+  # -------------------------------------------------------------------------
+  parameters:
+    sapClient:
+      name: sap-client
+      in: query
+      description: SAP client number (3 digits, e.g. 001)
+      schema:
+        type: string
+        pattern: "^[0-9]{3}$"
+    sapLanguage:
+      name: sap-language
+      in: query
+      description: Logon language (ISO 639-1 code, e.g. EN)
+      schema:
+        type: string
+        default: EN
+    objectUri:
+      name: uri
+      in: query
+      required: true
+      description: ADT object URI (e.g. /sap/bc/adt/programs/programs/ZTEST)
+      schema:
+        type: string
+    lockHandle:
+      name: lockHandle
+      in: query
+      required: true
+      description: Lock handle returned by the lock operation
+      schema:
+        type: string
+    corrNr:
+      name: corrNr
+      in: query
+      required: false
+      description: Transport request / correction number
+      schema:
+        type: string
+    version:
+      name: version
+      in: query
+      required: false
+      description: Object version to retrieve
+      schema:
+        type: string
+        enum: [active, inactive, workingArea]
+
+  # -------------------------------------------------------------------------
+  # Reusable Schemas
+  # -------------------------------------------------------------------------
+  schemas:
+    XmlResponse:
+      type: string
+      description: Raw XML response body (SAP ADT returns XML for most endpoints)
+
+    AdtLock:
+      type: object
+      description: Lock result returned after a successful lock operation
+      properties:
+        LOCK_HANDLE:
+          type: string
+          description: Opaque handle identifying this lock; required for unlock and writes
+        CORRNR:
+          type: string
+          description: Transport request number associated with the lock
+        CORRUSER:
+          type: string
+        CORRTEXT:
+          type: string
+        IS_LOCAL:
+          type: string
+          enum: ["true", "false"]
+        IS_LINK_UP:
+          type: string
+        MODIFICATION_SUPPORT:
+          type: string
+
+    ObjectVersion:
+      type: string
+      enum: [active, inactive, workingArea]
+
+    SearchResult:
+      type: object
+      description: A single search result entry
+      properties:
+        uri:
+          type: string
+          description: ADT URI of the found object
+        type:
+          type: string
+          description: ABAP object type (e.g. PROG/P, CLAS/OC)
+        name:
+          type: string
+        packageName:
+          type: string
+        description:
+          type: string
+
+    NodeStructureEntry:
+      type: object
+      description: A single entry in a package/node listing
+      properties:
+        OBJECT_TYPE:
+          type: string
+        OBJECT_NAME:
+          type: string
+        TECH_NAME:
+          type: string
+        OBJECT_URI:
+          type: string
+        OBJECT_VIT_URI:
+          type: string
+        EXPANDABLE:
+          type: string
+
+    RevisionEntry:
+      type: object
+      description: A single revision history entry (Atom feed entry)
+      properties:
+        uri:
+          type: string
+          description: Source URL for this revision
+        version:
+          type: string
+          description: Transport request name
+        versionTitle:
+          type: string
+          description: Entry title
+        date:
+          type: string
+          format: date-time
+        author:
+          type: string
+
+    TransportRequest:
+      type: object
+      properties:
+        number:
+          type: string
+          description: Transport request number (e.g. NPLK900001)
+        owner:
+          type: string
+        description:
+          type: string
+        status:
+          type: string
+          enum: [D, R, L, A]
+          description: D=Modifiable, R=Released, L=Locked, A=Archived
+        category:
+          type: string
+          enum: [K, W]
+          description: K=Workbench, W=Customizing
+
+    ErrorResponse:
+      type: object
+      description: SAP ADT error envelope (XML-derived)
+      properties:
+        type:
+          type: string
+          description: Error category
+        message:
+          type: string
+        longText:
+          type: string
+
+  # -------------------------------------------------------------------------
+  # Common Headers
+  # -------------------------------------------------------------------------
+  headers:
+    CsrfTokenResponse:
+      description: CSRF token to be used in subsequent mutating requests
+      schema:
+        type: string
+    SessionType:
+      description: Controls stateful/stateless session behaviour
+      schema:
+        type: string
+        enum: [stateful, stateless, ""]
+
+  responses:
+    Unauthorized:
+      description: Authentication required or session expired
+      content:
+        application/xml:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    Forbidden:
+      description: CSRF token missing/invalid, or insufficient authorization
+      content:
+        application/xml:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    NotFound:
+      description: Object not found
+      content:
+        application/xml:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    Conflict:
+      description: Object is locked by another user
+      content:
+        application/xml:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+
+# ---------------------------------------------------------------------------
+# Paths
+# ---------------------------------------------------------------------------
+paths:
+
+  # =========================================================================
+  # SESSION / AUTH
+  # =========================================================================
+  /sap/bc/adt/compatibility/graph:
+    get:
+      operationId: login
+      summary: Login / fetch CSRF token / keep-alive
+      description: |
+        Primary authentication endpoint. The first call with `x-csrf-token: fetch`
+        and Basic Auth credentials establishes the session and returns the CSRF token.
+        Subsequent calls (without credentials) act as keep-alive pings or session drops.
+      tags: [session, discovery]
+      security:
+        - BasicAuth: []
+      parameters:
+        - $ref: "#/components/parameters/sapClient"
+        - $ref: "#/components/parameters/sapLanguage"
+      responses:
+        "200":
+          description: |
+            Success. On first call, response headers contain CSRF token and
+            `Set-Cookie` with `SAP_SESSIONID_*`.
+          headers:
+            x-csrf-token:
+              $ref: "#/components/headers/CsrfTokenResponse"
+          content:
+            application/xml:
+              schema:
+                $ref: "#/components/schemas/XmlResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /sap/public/bc/icf/logoff:
+    get:
+      operationId: logout
+      summary: Logout and invalidate session
+      description: |
+        Terminates the current SAP session. After this call the session cookie
+        is invalidated and a new login is required.
+      tags: [session]
+      responses:
+        "200":
+          description: Session terminated
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /sap/bc/adt/security/reentranceticket:
+    get:
+      operationId: getReentranceTicket
+      summary: Obtain a re-entrance / SSO ticket
+      description: |
+        Returns a short-lived ticket (SAP Logon Ticket) that can be used
+        to authenticate to other SAP systems without re-entering credentials.
+      tags: [session]
+      responses:
+        "200":
+          description: Re-entrance ticket
+          content:
+            text/plain:
+              schema:
+                type: string
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  # =========================================================================
+  # DISCOVERY
+  # =========================================================================
+  /sap/bc/adt/discovery:
+    get:
+      operationId: adtDiscovery
+      summary: List all ADT service collections
+      description: Returns workspace collections with template links describing available services.
+      tags: [discovery]
+      responses:
+        "200":
+          description: Service document (Atom AppService XML)
+          content:
+            application/atomsvc+xml:
+              schema:
+                $ref: "#/components/schemas/XmlResponse"
+
+  /sap/bc/adt/core/discovery:
+    get:
+      operationId: adtCoreDiscovery
+      summary: Core ADT discovery
+      description: Returns core service discovery information.
+      tags: [discovery]
+      responses:
+        "200":
+          description: Core discovery XML
+          content:
+            application/xml:
+              schema:
+                $ref: "#/components/schemas/XmlResponse"
+
+  /sap/bc/adt/repository/informationsystem/objecttypes:
+    get:
+      operationId: getObjectTypes
+      summary: List all known ABAP object types
+      tags: [discovery, repository]
+      parameters:
+        - name: maxItemCount
+          in: query
+          schema:
+            type: integer
+            default: 999
+        - name: name
+          in: query
+          schema:
+            type: string
+            default: "*"
+        - name: data
+          in: query
+          schema:
+            type: string
+            default: usedByProvider
+      responses:
+        "200":
+          description: Object type descriptors
+          content:
+            application/xml:
+              schema:
+                $ref: "#/components/schemas/XmlResponse"
+
+  # =========================================================================
+  # REPOSITORY / NODE CONTENTS
+  # =========================================================================
+  /sap/bc/adt/repository/nodestructure:
+    post:
+      operationId: nodeContents
+      summary: List contents of a package or node
+      description: |
+        Returns child objects of a package, program, function group, or other
+        container node. The request body is optional and only needed when
+        listing specific sub-nodes by key.
+      tags: [repository]
+      parameters:
+        - name: parent_type
+          in: query
+          required: true
+          description: |
+            ABAP object type of the parent (e.g. DEVC/K for package,
+            PROG/P for program, FUGR/F for function group)
+          schema:
+            type: string
+            examples:
+              package:
+                value: DEVC/K
+              program:
+                value: PROG/P
+        - name: parent_name
+          in: query
+          required: false
+          description: Object name (e.g. $TMP, ZTEST)
+          schema:
+            type: string
+        - name: parent_tech_name
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: withShortDescriptions
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: true
+        - name: user_name
+          in: query
+          required: false
+          description: Filter by owner (used for local package $TMP)
+          schema:
+            type: string
+        - name: rebuild_tree
+          in: query
+          required: false
+          schema:
+            type: boolean
+      requestBody:
+        required: false
+        description: Optional XML body listing specific parent node keys
+        content:
+          application/xml:
+            schema:
+              type: string
+            example: |
+              <?xml version="1.0" encoding="UTF-8"?>
+              <adtcore:objectReferences xmlns:adtcore="http://www.sap.com/adt/core">
+                <adtcore:objectReference adtcore:uri="/sap/bc/adt/programs/programs/ZTEST"/>
+              </adtcore:objectReferences>
+      responses:
+        "200":
+          description: |
+            Node structure containing arrays of nodes, categories, and object types.
+          content:
+            application/xml:
+              schema:
+                $ref: "#/components/schemas/XmlResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  # =========================================================================
+  # OBJECT METADATA (STRUCTURE)
+  # =========================================================================
+  /sap/bc/adt/programs/programs/{programName}:
+    get:
+      operationId: getProgramStructure
+      summary: Get program object structure
+      description: |
+        Returns object metadata including atom:link elements for source URL,
+        activation, revisions, and other relations.
+      tags: [objects]
+      parameters:
+        - name: programName
+          in: path
+          required: true
+          schema:
+            type: string
+        - $ref: "#/components/parameters/version"
+      responses:
+        "200":
+          description: Object structure XML with atom:link relations
+          content:
+            application/xml:
+              schema:
+                $ref: "#/components/schemas/XmlResponse"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /sap/bc/adt/oo/classes/{className}:
+    get:
+      operationId: getClassStructure
+      summary: Get class object structure
+      tags: [objects]
+      parameters:
+        - name: className
+          in: path
+          required: true
+          schema:
+            type: string
+        - $ref: "#/components/parameters/version"
+      responses:
+        "200":
+          description: Class structure XML including include information
+          content:
+            application/xml:
+              schema:
+                $ref: "#/components/schemas/XmlResponse"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /sap/bc/adt/functions/groups/{groupName}:
+    get:
+      operationId: getFunctionGroupStructure
+      summary: Get function group object structure
+      tags: [objects]
+      parameters:
+        - name: groupName
+          in: path
+          required: true
+          schema:
+            type: string
+        - $ref: "#/components/parameters/version"
+      responses:
+        "200":
+          description: Function group structure XML
+          content:
+            application/xml:
+              schema:
+                $ref: "#/components/schemas/XmlResponse"
+
+  # =========================================================================
+  # OBJECT SOURCE CODE
+  # =========================================================================
+  /sap/bc/adt/programs/programs/{programName}/source/main:
+    get:
+      operationId: getProgramSource
+      summary: Retrieve program ABAP source code
+      description: |
+        Returns the raw ABAP source code as plain text. The exact source URL
+        is contained in the object structure response as an `atom:link` with
+        `rel="http://www.sap.com/adt/relations/source"`.
+      tags: [objects]
+      parameters:
+        - name: programName
+          in: path
+          required: true
+          schema:
+            type: string
+        - $ref: "#/components/parameters/version"
+      responses:
+        "200":
+          description: ABAP source code (plain text)
+          content:
+            text/plain:
+              schema:
+                type: string
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+    put:
+      operationId: setProgramSource
+      summary: Write / update program ABAP source code
+      description: |
+        Persists new source code for an object. Requires a stateful session
+        and a valid `lockHandle` obtained from the lock operation.
+
+        **Important — Lock URL vs Write URL:**
+        The lock must be acquired on the **base object URL**
+        (e.g. `POST /sap/bc/adt/programs/programs/{programName}?_action=LOCK`),
+        NOT on the `/source/main` URL. The lock handle returned is tied to that
+        base URL. Locking on `/source/main` directly will produce a handle that
+        the server considers invalid when the PUT is made, resulting in a 423.
+
+        **Important — Stateful session:**
+        The lock handle is session-scoped. All three requests (lock, PUT, unlock)
+        must share the same stateful HTTP session (i.e. the same session cookie).
+        A fresh HTTP client or stateless request will invalidate the handle.
+
+        **Transport (`corrNr`):**
+        Required when the object belongs to a transportable package. Omit only
+        for local (`$TMP`) objects.
+      tags: [objects, locking]
+      parameters:
+        - name: programName
+          in: path
+          required: true
+          schema:
+            type: string
+        - $ref: "#/components/parameters/lockHandle"
+        - name: corrNr
+          in: query
+          required: false
+          description: |
+            Transport request / correction number (e.g. DEVK900123).
+            Required for objects in transportable packages; omit for local ($TMP) objects.
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          text/plain:
+            schema:
+              type: string
+            description: ABAP source code to persist
+      responses:
+        "200":
+          description: Source updated successfully
+        "400":
+          description: Bad request (syntax errors, invalid lock handle)
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "423":
+          description: |
+            Object is not locked or the lock handle is invalid.
+            Common causes:
+            - Lock was acquired on `/source/main` instead of the base object URL
+            - Requests are not sharing the same stateful HTTP session (session cookie mismatch)
+            - Lock handle has expired or the session was reset between lock and PUT
+
+  # =========================================================================
+  # LOCKING
+  # =========================================================================
+  # NOTE: Lock/unlock use the object's own URL with query params, not separate endpoints.
+  # The pattern below uses a generic path as documentation reference.
+  /sap/bc/adt/{objectPath}:
+    post:
+      operationId: lockUnlockObject
+      summary: Lock or unlock an ABAP object
+      description: |
+        **Lock**: `POST {objectUrl}?_action=LOCK&accessMode=MODIFY`
+        Returns an `AdtLock` structure in the response body.
+
+        **Unlock**: `POST {objectUrl}?_action=UNLOCK&lockHandle={handle}`
+
+        Both operations require a stateful session
+        (`X-sap-adt-sessiontype: stateful` header must be set).
+
+        **Critical**: `{objectUrl}` must always be the **base object URL**
+        (e.g. `/sap/bc/adt/programs/programs/ZPROG`). Never lock or unlock
+        against a sub-resource URL such as `/source/main`. The lock handle
+        is scoped to the base object and will be rejected as invalid if the
+        lock was obtained on a sub-resource URL.
+      tags: [locking]
+      parameters:
+        - name: objectPath
+          in: path
+          required: true
+          description: Path component of the object URL (e.g. programs/programs/ZTEST)
+          schema:
+            type: string
+        - name: _action
+          in: query
+          required: true
+          schema:
+            type: string
+            enum: [LOCK, UNLOCK]
+        - name: accessMode
+          in: query
+          required: false
+          description: Required when _action=LOCK
+          schema:
+            type: string
+            enum: [MODIFY, DISPLAY, MODIFY_EXCLUSIVE, MODIFY_EXCLUSIVE_NOREQUEUE]
+            default: MODIFY
+        - name: lockHandle
+          in: query
+          required: false
+          description: Required when _action=UNLOCK
+          schema:
+            type: string
+      responses:
+        "200":
+          description: |
+            For LOCK: XML response containing LOCK_HANDLE and transport info.
+            For UNLOCK: Empty or confirmation body.
+          content:
+            application/vnd.sap.as+xml:
+              schema:
+                $ref: "#/components/schemas/XmlResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  # =========================================================================
+  # SEARCH
+  # =========================================================================
+  /sap/bc/adt/repository/informationsystem/search:
+    get:
+      operationId: quickSearch
+      summary: Quick search for ABAP objects by name pattern
+      tags: [search]
+      parameters:
+        - name: operation
+          in: query
+          required: true
+          schema:
+            type: string
+            enum: [quickSearch]
+        - name: query
+          in: query
+          required: true
+          description: Search pattern (e.g. ZTEST*, *UTIL*)
+          schema:
+            type: string
+        - name: maxResults
+          in: query
+          required: false
+          schema:
+            type: integer
+            default: 51
+        - name: objectType
+          in: query
+          required: false
+          description: Filter by object type (e.g. PROG/P, CLAS/OC)
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Search results
+          content:
+            application/xml:
+              schema:
+                $ref: "#/components/schemas/XmlResponse"
+
+  /sap/bc/adt/repository/nodepath:
+    post:
+      operationId: findObjectPath
+      summary: Find the package path for an object URI
+      tags: [search]
+      parameters:
+        - $ref: "#/components/parameters/objectUri"
+      responses:
+        "200":
+          description: Node path XML (list of path steps from root to object)
+          content:
+            application/xml:
+              schema:
+                $ref: "#/components/schemas/XmlResponse"
+
+  # =========================================================================
+  # ACTIVATION
+  # =========================================================================
+  /sap/bc/adt/activation:
+    post:
+      operationId: activateObjects
+      summary: Activate one or more ABAP objects
+      description: |
+        Activates inactive objects. The request body is an XML list of object
+        references. Responds with success/warning/error messages per object.
+      tags: [activation]
+      parameters:
+        - name: method
+          in: query
+          required: true
+          schema:
+            type: string
+            enum: [activate]
+        - name: preauditRequested
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: true
+      requestBody:
+        required: true
+        content:
+          application/vnd.sap.adt.activation.request+xml:
+            schema:
+              type: string
+            example: |
+              <?xml version="1.0" encoding="UTF-8"?>
+              <adtcore:objectReferences xmlns:adtcore="http://www.sap.com/adt/core">
+                <adtcore:objectReference
+                  adtcore:uri="/sap/bc/adt/programs/programs/ZTEST"
+                  adtcore:name="ZTEST"/>
+              </adtcore:objectReferences>
+      responses:
+        "200":
+          description: Activation result (may contain warnings/errors in XML)
+          content:
+            application/xml:
+              schema:
+                $ref: "#/components/schemas/XmlResponse"
+        "400":
+          description: Activation failed with errors
+
+  /sap/bc/adt/activation/inactiveobjects:
+    get:
+      operationId: getInactiveObjects
+      summary: List all currently inactive objects
+      tags: [activation]
+      responses:
+        "200":
+          description: List of inactive objects
+          content:
+            application/vnd.sap.adt.inactivectsobjects.v1+xml:
+              schema:
+                $ref: "#/components/schemas/XmlResponse"
+
+  # =========================================================================
+  # TRANSPORTS
+  # =========================================================================
+  /sap/bc/adt/cts/transportchecks:
+    post:
+      operationId: getTransportInfo
+      summary: Get transport info for an object (which transport it belongs to)
+      tags: [transports]
+      requestBody:
+        required: true
+        content:
+          application/xml:
+            schema:
+              type: string
+      responses:
+        "200":
+          description: Transport check result
+          content:
+            application/xml:
+              schema:
+                $ref: "#/components/schemas/XmlResponse"
+
+  /sap/bc/adt/cts/transports:
+    post:
+      operationId: createTransport
+      summary: Create a new transport request
+      tags: [transports]
+      requestBody:
+        required: true
+        content:
+          application/xml:
+            schema:
+              type: string
+      responses:
+        "201":
+          description: Transport created; Location header contains the new transport URI
+          headers:
+            Location:
+              description: URI of the new transport request
+              schema:
+                type: string
+
+  /sap/bc/adt/cts/transportrequests:
+    get:
+      operationId: getUserTransports
+      summary: List transport requests for a user
+      tags: [transports]
+      parameters:
+        - name: user
+          in: query
+          schema:
+            type: string
+        - name: target
+          in: query
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Transport request list
+          content:
+            application/xml:
+              schema:
+                $ref: "#/components/schemas/XmlResponse"
+
+  /sap/bc/adt/cts/transportrequests/{transportNr}:
+    delete:
+      operationId: deleteTransport
+      summary: Delete a transport request
+      tags: [transports]
+      parameters:
+        - name: transportNr
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Transport deleted
+    put:
+      operationId: updateTransportOwner
+      summary: Change transport request owner
+      tags: [transports]
+      parameters:
+        - name: transportNr
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/xml:
+            schema:
+              type: string
+      responses:
+        "200":
+          description: Transport updated
+
+  /sap/bc/adt/cts/transportrequests/{transportNr}/newreleasejobs:
+    post:
+      operationId: releaseTransport
+      summary: Release a transport request
+      tags: [transports]
+      parameters:
+        - name: transportNr
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Release job created
+
+  /sap/bc/adt/system/users:
+    get:
+      operationId: getSystemUsers
+      summary: List available system users
+      tags: [transports]
+      responses:
+        "200":
+          description: User list XML
+          content:
+            application/xml:
+              schema:
+                $ref: "#/components/schemas/XmlResponse"
+
+  # =========================================================================
+  # SYNTAX / CODE ANALYSIS
+  # =========================================================================
+  /sap/bc/adt/checkruns/reporters:
+    get:
+      operationId: getSyntaxCheckTypes
+      summary: List available syntax check reporter types
+      tags: [syntax]
+      responses:
+        "200":
+          description: Reporter list
+          content:
+            application/xml:
+              schema:
+                $ref: "#/components/schemas/XmlResponse"
+
+  /sap/bc/adt/checkruns:
+    post:
+      operationId: syntaxCheck
+      summary: Run syntax check on ABAP/CDS source
+      tags: [syntax]
+      parameters:
+        - name: reporters
+          in: query
+          required: true
+          schema:
+            type: string
+            enum: [abapCheckRun]
+      requestBody:
+        required: true
+        content:
+          application/vnd.sap.adt.abapsource.syntaxcheck.request.v1+xml:
+            schema:
+              type: string
+      responses:
+        "200":
+          description: Syntax check results
+          content:
+            application/xml:
+              schema:
+                $ref: "#/components/schemas/XmlResponse"
+
+  /sap/bc/adt/abapsource/codecompletion/proposal:
+    post:
+      operationId: codeCompletion
+      summary: Get code completion proposals at cursor position
+      tags: [syntax]
+      parameters:
+        - $ref: "#/components/parameters/objectUri"
+        - name: line
+          in: query
+          required: true
+          schema:
+            type: integer
+        - name: column
+          in: query
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          text/plain:
+            schema:
+              type: string
+      responses:
+        "200":
+          description: Completion proposals
+          content:
+            application/xml:
+              schema:
+                $ref: "#/components/schemas/XmlResponse"
+
+  /sap/bc/adt/navigation/target:
+    post:
+      operationId: findDefinition
+      summary: Find definition of a symbol (go-to-definition)
+      tags: [syntax]
+      parameters:
+        - $ref: "#/components/parameters/objectUri"
+        - name: line
+          in: query
+          required: true
+          schema:
+            type: integer
+        - name: column
+          in: query
+          required: true
+          schema:
+            type: integer
+        - name: implementation
+          in: query
+          required: false
+          schema:
+            type: boolean
+      responses:
+        "200":
+          description: Navigation target
+          content:
+            application/xml:
+              schema:
+                $ref: "#/components/schemas/XmlResponse"
+
+  /sap/bc/adt/abapsource/prettyprinter/settings:
+    get:
+      operationId: getPrettyPrinterSettings
+      summary: Get pretty printer configuration
+      tags: [syntax]
+      responses:
+        "200":
+          description: Pretty printer settings
+          content:
+            application/xml:
+              schema:
+                $ref: "#/components/schemas/XmlResponse"
+    put:
+      operationId: setPrettyPrinterSettings
+      summary: Update pretty printer configuration
+      tags: [syntax]
+      requestBody:
+        required: true
+        content:
+          application/xml:
+            schema:
+              type: string
+      responses:
+        "200":
+          description: Settings updated
+
+  /sap/bc/adt/abapsource/prettyprinter:
+    post:
+      operationId: prettyPrint
+      summary: Pretty-print ABAP source code
+      tags: [syntax]
+      requestBody:
+        required: true
+        content:
+          text/plain:
+            schema:
+              type: string
+      responses:
+        "200":
+          description: Formatted source code
+          content:
+            text/plain:
+              schema:
+                type: string
+
+  # =========================================================================
+  # ABAP DOCUMENTATION
+  # =========================================================================
+  /sap/bc/adt/docu/abap/langu:
+    post:
+      operationId: getAbapDocumentation
+      summary: Retrieve ABAP documentation for a symbol
+      tags: [objects]
+      parameters:
+        - $ref: "#/components/parameters/objectUri"
+        - name: language
+          in: query
+          required: true
+          schema:
+            type: string
+            default: EN
+        - name: format
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [eclipse]
+            default: eclipse
+      requestBody:
+        required: true
+        description: Source code context for the documentation lookup
+        content:
+          text/plain:
+            schema:
+              type: string
+      responses:
+        "200":
+          description: HTML documentation
+          content:
+            text/html:
+              schema:
+                type: string
+
+  # =========================================================================
+  # REVISIONS
+  # =========================================================================
+  # NOTE: The revision URL is dynamic — retrieved from the object structure
+  # atom:link with rel="http://www.sap.com/adt/relations/revisions".
+  # Documented here as a reference endpoint pattern.
+  /sap/bc/adt/programs/programs/{programName}/versions:
+    get:
+      operationId: getProgramRevisions
+      summary: Get revision history (Atom feed)
+      description: |
+        The actual URL is obtained from the `atom:link` in the object structure
+        with `rel="http://www.sap.com/adt/relations/revisions"`.
+        This path is the typical pattern for programs.
+      tags: [revisions]
+      parameters:
+        - name: programName
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Atom feed of revision entries
+          content:
+            application/atom+xml:
+              schema:
+                $ref: "#/components/schemas/XmlResponse"
+
+  # =========================================================================
+  # OBJECT REGISTRATION (SSCR)
+  # =========================================================================
+  /sap/bc/adt/sscr/registration/objects:
+    get:
+      operationId: getObjectRegistrationInfo
+      summary: Get SSCR registration info for an object
+      tags: [objects]
+      parameters:
+        - $ref: "#/components/parameters/objectUri"
+      responses:
+        "200":
+          description: Registration metadata
+          content:
+            application/xml:
+              schema:
+                $ref: "#/components/schemas/XmlResponse"
+
+  # =========================================================================
+  # ABAP GIT
+  # =========================================================================
+  /sap/bc/adt/abapgit/repos:
+    get:
+      operationId: listGitRepos
+      summary: List all linked abapGit repositories
+      tags: [abapgit]
+      responses:
+        "200":
+          description: Repository list
+          content:
+            application/abapgit.adt.repo.v3+xml:
+              schema:
+                $ref: "#/components/schemas/XmlResponse"
+    post:
+      operationId: createGitRepo
+      summary: Link a new abapGit repository
+      tags: [abapgit]
+      requestBody:
+        required: true
+        content:
+          application/abapgit.adt.repo.v3+xml:
+            schema:
+              type: string
+      responses:
+        "201":
+          description: Repository linked
+
+  /sap/bc/adt/abapgit/repos/{repoId}:
+    delete:
+      operationId: unlinkGitRepo
+      summary: Remove a linked abapGit repository
+      tags: [abapgit]
+      parameters:
+        - name: repoId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Repository unlinked
+
+  /sap/bc/adt/abapgit/repos/{repoId}/pull:
+    post:
+      operationId: pullGitRepo
+      summary: Pull changes from a remote Git repository
+      tags: [abapgit]
+      parameters:
+        - name: repoId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/abapgit.adt.repo.v3+xml:
+            schema:
+              type: string
+      responses:
+        "200":
+          description: Pull result
+
+  /sap/bc/adt/abapgit/externalrepoinfo:
+    post:
+      operationId: getExternalRepoInfo
+      summary: Get info about an external Git repository
+      tags: [abapgit]
+      requestBody:
+        required: true
+        content:
+          application/abapgit.adt.repo.v3+xml:
+            schema:
+              type: string
+      responses:
+        "200":
+          description: External repository information
+
+  # =========================================================================
+  # DDIC
+  # =========================================================================
+  /sap/bc/adt/ddic/domains/{domainName}:
+    get:
+      operationId: getDomain
+      summary: Retrieve a DDIC domain object
+      tags: [ddic]
+      parameters:
+        - name: domainName
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Domain object XML
+          content:
+            application/xml:
+              schema:
+                $ref: "#/components/schemas/XmlResponse"
+    put:
+      operationId: setDomainProperties
+      summary: Update DDIC domain properties
+      tags: [ddic]
+      parameters:
+        - name: domainName
+          in: path
+          required: true
+          schema:
+            type: string
+        - $ref: "#/components/parameters/lockHandle"
+        - $ref: "#/components/parameters/corrNr"
+      requestBody:
+        required: true
+        content:
+          application/xml:
+            schema:
+              type: string
+      responses:
+        "200":
+          description: Domain updated
+
+  /sap/bc/adt/ddic/dataelements/{dataElementName}:
+    get:
+      operationId: getDataElement
+      summary: Retrieve a DDIC data element
+      tags: [ddic]
+      parameters:
+        - name: dataElementName
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Data element XML
+          content:
+            application/xml:
+              schema:
+                $ref: "#/components/schemas/XmlResponse"
+    put:
+      operationId: setDataElementProperties
+      summary: Update DDIC data element properties
+      tags: [ddic]
+      parameters:
+        - name: dataElementName
+          in: path
+          required: true
+          schema:
+            type: string
+        - $ref: "#/components/parameters/lockHandle"
+        - $ref: "#/components/parameters/corrNr"
+      requestBody:
+        required: true
+        content:
+          application/xml:
+            schema:
+              type: string
+      responses:
+        "200":
+          description: Data element updated
+
+  # =========================================================================
+  # OBJECT CREATOR
+  # =========================================================================
+  /sap/bc/adt/repository/typestructure:
+    post:
+      operationId: getTypeStructure
+      summary: Load supported object type descriptors
+      tags: [objects]
+      responses:
+        "200":
+          description: Type structure
+          content:
+            application/xml:
+              schema:
+                $ref: "#/components/schemas/XmlResponse"
+
+  /sap/bc/adt/programs/programs:
+    post:
+      operationId: createProgram
+      summary: Create a new ABAP program
+      tags: [objects]
+      parameters:
+        - $ref: "#/components/parameters/corrNr"
+      requestBody:
+        required: true
+        content:
+          application/xml:
+            schema:
+              type: string
+      responses:
+        "201":
+          description: Program created
+          headers:
+            Location:
+              schema:
+                type: string
+
+  /sap/bc/adt/oo/classes:
+    post:
+      operationId: createClass
+      summary: Create a new ABAP class
+      tags: [objects]
+      parameters:
+        - $ref: "#/components/parameters/corrNr"
+      requestBody:
+        required: true
+        content:
+          application/xml:
+            schema:
+              type: string
+      responses:
+        "201":
+          description: Class created
+          headers:
+            Location:
+              schema:
+                type: string
+
+  /sap/bc/adt/packages/valuehelps/{type}:
+    get:
+      operationId: getPackageValueHelp
+      summary: Get value help for package-related fields
+      tags: [repository]
+      parameters:
+        - name: type
+          in: path
+          required: true
+          schema:
+            type: string
+            enum:
+              - applicationcomponents
+              - softwarecomponents
+              - transportlayers
+              - translationrelevances
+        - name: name
+          in: query
+          required: false
+          schema:
+            type: string
+            default: "*"
+      responses:
+        "200":
+          description: Value help list
+          content:
+            application/xml:
+              schema:
+                $ref: "#/components/schemas/XmlResponse"
+
+security:
+  - SessionCookie: []
+    CsrfToken: []

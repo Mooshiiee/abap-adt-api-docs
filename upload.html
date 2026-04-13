@@ -1,0 +1,378 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Upload &amp; Editing — abap-adt-api</title>
+  <link rel="stylesheet" href="shared.css" />
+</head>
+<body>
+
+  <!-- ── Topbar ──────────────────────────────────────────────────────── -->
+  <nav class="topbar">
+    <a class="topbar-logo" href="index.html">abap-<span>adt</span>-api</a>
+    <span class="topbar-sep">/</span>
+    <span class="topbar-title">Upload &amp; Editing</span>
+    <span class="topbar-right">v1 &mdash; April 2026</span>
+  </nav>
+
+  <!-- ── Sidebar ─────────────────────────────────────────────────────── -->
+  <aside class="sidebar">
+    <div class="sidebar-group">
+      <div class="sidebar-label">Getting started</div>
+      <a href="index.html">Overview</a>
+      <a href="architecture.html">Architecture</a>
+    </div>
+    <div class="sidebar-group">
+      <div class="sidebar-label">Core concepts</div>
+      <a href="sessions.html">Sessions &amp; Auth</a>
+      <a href="upload.html" class="active">Upload &amp; Editing</a>
+      <a href="transports.html">Transports (CTS)</a>
+    </div>
+    <div class="sidebar-group">
+      <div class="sidebar-label">Integrations</div>
+      <a href="abapgit.html">abapGit</a>
+      <a href="atc.html">ATC / Code Inspector</a>
+      <a href="debugger.html">Debugger</a>
+    </div>
+    <div class="sidebar-group">
+      <div class="sidebar-label">Reference</div>
+      <a href="api-reference.html">API Reference</a>
+    </div>
+  </aside>
+
+  <!-- ── Main ────────────────────────────────────────────────────────── -->
+  <main class="main">
+
+    <div class="page-header">
+      <h1>Upload &amp; Editing</h1>
+      <p>How the client writes ABAP objects back to a SAP system via ADT REST endpoints</p>
+    </div>
+
+    <!-- ── 1. Confirmation ─────────────────────────────────────────── -->
+    <section id="support">
+      <h2>Does the client support uploads?</h2>
+      <div class="callout success">
+        Yes — the client has full write support. It can create, edit, delete, and activate ABAP
+        objects on a live SAP system, and also push/pull via abapGit. All write operations go
+        through standard ADT REST endpoints using <code>PUT</code>, <code>POST</code>, and
+        <code>DELETE</code>.
+      </div>
+      <p>
+        The relevant source files are
+        <span class="file-ref">src/api/objectcontents.ts</span>,
+        <span class="file-ref">src/api/objectcreator.ts</span>,
+        <span class="file-ref">src/api/activate.ts</span>,
+        <span class="file-ref">src/api/transports.ts</span>, and
+        <span class="file-ref">src/api/abapgit.ts</span>.
+      </p>
+    </section>
+
+    <!-- ── 2. Workflow ─────────────────────────────────────────────── -->
+    <section id="workflow">
+      <h2>Standard upload workflow</h2>
+      <p>
+        SAP ADT requires a <strong style="color:var(--text-med)">stateful CSRF-protected session</strong>
+        and an exclusive object lock before any source can be written. The four-step pattern is
+        consistent across the entire codebase and is demonstrated in the integration tests
+        (<span class="file-ref">src/test/disruptive.test.ts:74</span>):
+      </p>
+
+      <ol class="steps">
+        <li>Acquire an exclusive lock on the object — returns a <code>LOCK_HANDLE</code></li>
+        <li>PUT the source (or XML payload) to the object's source URL, passing the lock handle as a query parameter</li>
+        <li>Release the lock</li>
+        <li>Activate (compile) the object by POSTing to <code>/sap/bc/adt/activation</code></li>
+      </ol>
+
+      <pre><code><span class="cm">// From src/test/disruptive.test.ts — real integration test helper</span>
+<span class="kw">const</span> <span class="fn">writeobject</span> = <span class="kw">async</span> (c: <span class="ty">ADTClient</span>, path: <span class="ty">string</span>, source: <span class="ty">string</span>, transport = <span class="str">""</span>) => {
+  c.stateful = session_types.stateful          <span class="cm">// must be stateful</span>
+
+  <span class="kw">const</span> handle = <span class="kw">await</span> c.<span class="fn">lock</span>(path)            <span class="cm">// step 1 — POST ?_action=LOCK</span>
+  <span class="kw">await</span> c.<span class="fn">setObjectSource</span>(                    <span class="cm">// step 2 — PUT source</span>
+    path, source, handle.LOCK_HANDLE, transport
+  )
+  <span class="kw">await</span> c.<span class="fn">unLock</span>(path, handle.LOCK_HANDLE)    <span class="cm">// step 3 — POST ?_action=UNLOCK</span>
+
+  <span class="kw">const</span> baseUrl = path.<span class="fn">replace</span>(<span class="str">/\/source|includes\/.*$/</span>, <span class="str">""</span>)
+  <span class="kw">await</span> c.<span class="fn">activate</span>(objectName, baseUrl)        <span class="cm">// step 4 — POST /sap/bc/adt/activation</span>
+}</code></pre>
+    </section>
+
+    <!-- ── 3. Core API ─────────────────────────────────────────────── -->
+    <section id="core-api">
+      <h2>Core upload API calls</h2>
+
+      <h3>setObjectSource — write ABAP / XML source</h3>
+      <p>
+        The primary write method. Sends source as a <code>PUT</code> request.
+        Detects XML vs plain-text and sets <code>Content-Type</code> accordingly.
+        <span class="file-ref">src/api/objectcontents.ts:38</span>
+      </p>
+      <pre><code><span class="kw">export async function</span> <span class="fn">setObjectSource</span>(
+  h: <span class="ty">AdtHTTP</span>,
+  objectSourceUrl: <span class="ty">string</span>,
+  source: <span class="ty">string</span>,
+  lockHandle: <span class="ty">string</span>,        <span class="cm">// required — obtained from lock()</span>
+  transport?: <span class="ty">string</span>         <span class="cm">// optional CTS transport number</span>
+) {
+  <span class="kw">const</span> qs: <span class="ty">any</span> = { lockHandle }
+  <span class="kw">const</span> ctype = source.<span class="fn">match</span>(<span class="str">/^&lt;\?xml\s/i</span>)
+    ? <span class="str">"application/*"</span>
+    : <span class="str">"text/plain; charset=utf-8"</span>
+  <span class="kw">if</span> (transport) qs.corrNr = transport
+
+  <span class="kw">await</span> h.<span class="fn">request</span>(objectSourceUrl, {
+    body: source,
+    headers: { <span class="str">"content-type"</span>: ctype },
+    method: <span class="str">"PUT"</span>,
+    qs
+  })
+}</code></pre>
+
+      <table>
+        <tr><th>Parameter</th><th>Sent as</th><th>Notes</th></tr>
+        <tr><td><code>lockHandle</code></td><td>Query string</td><td>Required; must pre-lock the object</td></tr>
+        <tr><td><code>corrNr</code></td><td>Query string</td><td>CTS transport number (optional)</td></tr>
+        <tr><td><code>source</code></td><td>Request body</td><td>Raw ABAP text or XML</td></tr>
+        <tr><td><code>Content-Type</code></td><td>Header</td><td>Auto-detected: <code>text/plain</code> or <code>application/*</code></td></tr>
+      </table>
+
+      <h3>lock / unLock — exclusive object locking</h3>
+      <p>
+        Locks use the same object URL with a <code>POST</code> action parameter.
+        The returned <code>AdtLock</code> carries the handle and the associated
+        transport number. <span class="file-ref">src/api/objectcontents.ts:60</span>
+      </p>
+      <pre><code><span class="cm">// Lock — POST {objectUrl}?_action=LOCK&amp;accessMode=MODIFY</span>
+<span class="kw">export async function</span> <span class="fn">lock</span>(h: <span class="ty">AdtHTTP</span>, objectUrl: <span class="ty">string</span>, accessMode = <span class="str">"MODIFY"</span>) {
+  <span class="kw">const</span> response = <span class="kw">await</span> h.<span class="fn">request</span>(objectUrl, {
+    method: <span class="str">"POST"</span>,
+    qs: { _action: <span class="str">"LOCK"</span>, accessMode }
+  })
+  <span class="kw">return</span> parse(response.body) <span class="kw">as</span> <span class="ty">AdtLock</span>   <span class="cm">// { LOCK_HANDLE, CORRNR, … }</span>
+}
+
+<span class="cm">// Unlock — POST {objectUrl}?_action=UNLOCK&amp;lockHandle=…</span>
+<span class="kw">export async function</span> <span class="fn">unLock</span>(h: <span class="ty">AdtHTTP</span>, objectUrl: <span class="ty">string</span>, lockHandle: <span class="ty">string</span>) {
+  <span class="kw">await</span> h.<span class="fn">request</span>(objectUrl, {
+    method: <span class="str">"POST"</span>,
+    qs: { _action: <span class="str">"UNLOCK"</span>, lockHandle: <span class="fn">encodeURIComponent</span>(lockHandle) }
+  })
+}</code></pre>
+
+      <h3>activate — compile objects</h3>
+      <p>
+        After writing, objects must be activated. The method accepts a single object or a
+        batch array. <span class="file-ref">src/api/activate.ts:58</span>
+      </p>
+      <pre><code><span class="cm">// POST /sap/bc/adt/activation?method=activate&amp;preauditRequested=true</span>
+<span class="cm">// Body: XML list of adtcore:objectReference elements</span>
+<span class="kw">const</span> result = <span class="kw">await</span> c.<span class="fn">activate</span>(objectName, objectUrl)
+<span class="cm">// returns { success: boolean, messages: [], inactive: [] }</span></code></pre>
+    </section>
+
+    <!-- ── 4. DDIC ─────────────────────────────────────────────────── -->
+    <section id="ddic">
+      <h2>DDIC object writes</h2>
+      <p>
+        Beyond raw source, the client can serialise and write structured DDIC
+        objects — Domains and Data Elements — as XML payloads via <code>PUT</code>.
+      </p>
+
+      <table>
+        <tr><th>Function</th><th>Method</th><th>Content-Type</th><th>Source</th></tr>
+        <tr>
+          <td><code>setDomainProperties</code></td>
+          <td><span class="pill put">PUT</span></td>
+          <td><code>application/*</code></td>
+          <td class="file-ref">objectcontents.ts:153</td>
+        </tr>
+        <tr>
+          <td><code>setDataElementProperties</code></td>
+          <td><span class="pill put">PUT</span></td>
+          <td><code>application/*</code></td>
+          <td class="file-ref">objectcontents.ts:299</td>
+        </tr>
+      </table>
+
+      <p>
+        Both functions build an XML string from typed property objects
+        (<code>DomainProperties</code>, <code>DataElementProperties</code>) and send it with
+        the same lock-handle / transport query-string pattern as <code>setObjectSource</code>.
+      </p>
+    </section>
+
+    <!-- ── 5. Object creation ──────────────────────────────────────── -->
+    <section id="creation">
+      <h2>Object creation</h2>
+      <p>
+        New objects are created with a single <code>POST</code> — no prior lock required.
+        <span class="file-ref">src/api/objectcreator.ts:305</span>
+      </p>
+      <pre><code><span class="kw">await</span> c.<span class="fn">createObject</span>({
+  objtype: <span class="str">"CLAS/OC"</span>,      <span class="cm">// object type key</span>
+  name:    <span class="str">"ZMY_CLASS"</span>,
+  parentName: <span class="str">"$TMP"</span>,     <span class="cm">// package</span>
+  description: <span class="str">"My class"</span>,
+  transport: <span class="str">"NPLK900123"</span>  <span class="cm">// optional — maps to corrNr</span>
+})</code></pre>
+
+      <p>Supported object types include (non-exhaustive):</p>
+      <table>
+        <tr><th>Key</th><th>Type</th></tr>
+        <tr><td><code>PROG/P</code></td><td>Program</td></tr>
+        <tr><td><code>CLAS/OC</code></td><td>Class</td></tr>
+        <tr><td><code>INTF/OI</code></td><td>Interface</td></tr>
+        <tr><td><code>FUGR/F</code></td><td>Function group</td></tr>
+        <tr><td><code>FUGR/FF</code></td><td>Function module</td></tr>
+        <tr><td><code>DDLS/DF</code></td><td>CDS Data Definition</td></tr>
+        <tr><td><code>TABL/DT</code></td><td>Transparent table</td></tr>
+        <tr><td><code>DEVC/K</code></td><td>Package</td></tr>
+      </table>
+    </section>
+
+    <!-- ── 6. Transport ────────────────────────────────────────────── -->
+    <section id="transport">
+      <h2>Transport (CTS) handling</h2>
+      <p>
+        Every write operation accepts an optional transport number passed as the
+        <code>corrNr</code> query parameter. The client also exposes a full transport
+        management API — see the <a href="transports.html" style="color:var(--blue)">Transports</a> page.
+      </p>
+
+      <table>
+        <tr><th>Function</th><th>Method</th><th>Endpoint</th></tr>
+        <tr>
+          <td><code>transportInfo</code></td>
+          <td><span class="pill post">POST</span></td>
+          <td><code>/sap/bc/adt/cts/transportchecks</code></td>
+        </tr>
+        <tr>
+          <td><code>createTransport</code></td>
+          <td><span class="pill post">POST</span></td>
+          <td><code>/sap/bc/adt/cts/transports</code></td>
+        </tr>
+        <tr>
+          <td><code>transportRelease</code></td>
+          <td><span class="pill post">POST</span></td>
+          <td><code>/sap/bc/adt/cts/transportrequests/{nr}/newreleasejobs</code></td>
+        </tr>
+        <tr>
+          <td><code>transportSetOwner</code></td>
+          <td><span class="pill put">PUT</span></td>
+          <td><code>/sap/bc/adt/cts/transportrequests/{nr}</code></td>
+        </tr>
+        <tr>
+          <td><code>transportAddUser</code></td>
+          <td><span class="pill post">POST</span></td>
+          <td><code>/sap/bc/adt/cts/transportrequests/{nr}/tasks</code></td>
+        </tr>
+        <tr>
+          <td><code>transportDelete</code></td>
+          <td><span class="pill del">DELETE</span></td>
+          <td><code>/sap/bc/adt/cts/transportrequests/{nr}</code></td>
+        </tr>
+        <tr>
+          <td><code>setTransportsConfig</code></td>
+          <td><span class="pill put">PUT</span></td>
+          <td>Dynamic URI (ETag / If-Match protected)</td>
+        </tr>
+      </table>
+    </section>
+
+    <!-- ── 7. abapGit ──────────────────────────────────────────────── -->
+    <section id="abapgit">
+      <h2>abapGit integration</h2>
+      <p>
+        The client supports the abapGit ADT extension for git-based object pushes.
+        See the <a href="abapgit.html" style="color:var(--blue)">abapGit</a> page for full details.
+        <span class="file-ref">src/api/abapgit.ts</span>
+      </p>
+
+      <table>
+        <tr><th>Function</th><th>Method</th><th>Notes</th></tr>
+        <tr>
+          <td><code>createRepo</code></td>
+          <td><span class="pill post">POST</span></td>
+          <td>Links a package to a remote git URL</td>
+        </tr>
+        <tr>
+          <td><code>pullRepo</code></td>
+          <td><span class="pill post">POST</span></td>
+          <td>Pulls objects from git into SAP</td>
+        </tr>
+        <tr>
+          <td><code>pushRepo</code></td>
+          <td><span class="pill post">POST</span></td>
+          <td>Stages and pushes SAP objects to git</td>
+        </tr>
+        <tr>
+          <td><code>checkRepo</code></td>
+          <td><span class="pill post">POST</span></td>
+          <td>Validates repo consistency</td>
+        </tr>
+        <tr>
+          <td><code>switchRepoBranch</code></td>
+          <td><span class="pill post">POST</span></td>
+          <td>Switches / creates branches</td>
+        </tr>
+        <tr>
+          <td><code>unlinkRepo</code></td>
+          <td><span class="pill del">DELETE</span></td>
+          <td>Removes the repo link</td>
+        </tr>
+      </table>
+
+      <pre><code><span class="cm">// Stage selected objects and push to remote git</span>
+<span class="kw">await</span> c.<span class="fn">pushRepo</span>(repo, staging, gitUser, gitPassword)
+<span class="cm">// POST to repo.links[push_link].href with XML staging body</span></code></pre>
+    </section>
+
+    <!-- ── 8. Session requirements ─────────────────────────────────── -->
+    <section id="session">
+      <h2>Session &amp; authentication requirements</h2>
+      <div class="callout warn">
+        All write operations call <code>ValidateStateful(h)</code> and will throw if the
+        session is not in stateful mode. A stateless session can only perform read operations.
+      </div>
+
+      <pre><code><span class="cm">// Enable stateful mode before any write</span>
+c.stateful = session_types.stateful
+
+<span class="cm">// After writes are done, drop the session cleanly</span>
+<span class="kw">await</span> c.<span class="fn">dropSession</span>()</code></pre>
+
+      <p>
+        The HTTP layer (<span class="file-ref">src/AdtHTTP.ts</span>) handles CSRF token
+        management automatically. The first <code>GET</code> with
+        <code>X-CSRF-Token: Fetch</code> seeds the token; all subsequent mutating requests
+        replay it in the request header.
+      </p>
+    </section>
+
+    <!-- ── 9. Quick reference ──────────────────────────────────────── -->
+    <section id="reference">
+      <h2>Quick reference — HTTP methods by operation</h2>
+      <table>
+        <tr><th>Operation</th><th>Method</th><th>Lock needed?</th><th>Transport param</th></tr>
+        <tr><td>Write source / DDIC XML</td><td><span class="pill put">PUT</span></td><td>Yes</td><td><code>corrNr</code></td></tr>
+        <tr><td>Lock object</td><td><span class="pill post">POST</span></td><td>—</td><td>—</td></tr>
+        <tr><td>Unlock object</td><td><span class="pill post">POST</span></td><td>—</td><td>—</td></tr>
+        <tr><td>Create object</td><td><span class="pill post">POST</span></td><td>No</td><td><code>corrNr</code></td></tr>
+        <tr><td>Activate object(s)</td><td><span class="pill post">POST</span></td><td>No</td><td>—</td></tr>
+        <tr><td>Delete object</td><td><span class="pill del">DELETE</span></td><td>Yes</td><td><code>corrNr</code></td></tr>
+        <tr><td>Create transport</td><td><span class="pill post">POST</span></td><td>No</td><td>—</td></tr>
+        <tr><td>Release transport</td><td><span class="pill post">POST</span></td><td>No</td><td>—</td></tr>
+        <tr><td>abapGit push</td><td><span class="pill post">POST</span></td><td>No</td><td>Embedded in body</td></tr>
+      </table>
+    </section>
+
+    <div class="page-footer">
+      Analysis based on source code in <code>abap-adt-api/src/</code> &mdash; April 2026
+    </div>
+
+  </main>
+</body>
+</html>

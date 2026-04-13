@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>API Reference — abap-adt-api</title>
+  <link rel="stylesheet" href="shared.css" />
+  <link rel="stylesheet" href="https://unpkg.com/swagger-ui-dist@5/swagger-ui.css" />
+  <style>
+    /* Override Swagger UI to match dark theme */
+    .swagger-ui-wrap {
+      margin-top: 1rem;
+    }
+
+    .swagger-ui .info .title,
+    .swagger-ui .info p,
+    .swagger-ui .info li,
+    .swagger-ui .info table thead tr th,
+    .swagger-ui .info table tbody tr td {
+      color: var(--text) !important;
+    }
+
+    .swagger-ui,
+    .swagger-ui .wrapper,
+    .swagger-ui .scheme-container,
+    .swagger-ui section.models,
+    .swagger-ui section.models .model-container,
+    .swagger-ui .model-box,
+    .swagger-ui .opblock-tag,
+    .swagger-ui .opblock .opblock-summary {
+      background: var(--bg) !important;
+      color: var(--text) !important;
+    }
+
+    .swagger-ui .opblock {
+      background: var(--surface) !important;
+      border-color: var(--border) !important;
+    }
+
+    .swagger-ui .opblock .opblock-summary-description,
+    .swagger-ui .opblock-description-wrapper p,
+    .swagger-ui .parameter__name,
+    .swagger-ui .parameter__type,
+    .swagger-ui label,
+    .swagger-ui table thead tr th,
+    .swagger-ui .response-col_status,
+    .swagger-ui .responses-inner h4,
+    .swagger-ui .responses-inner h5,
+    .swagger-ui .model-title,
+    .swagger-ui .model,
+    .swagger-ui .prop-type {
+      color: var(--text) !important;
+    }
+
+    .swagger-ui .opblock-tag {
+      border-bottom-color: var(--border) !important;
+    }
+
+    .swagger-ui input[type=text],
+    .swagger-ui textarea,
+    .swagger-ui select {
+      background: var(--surface) !important;
+      color: var(--text) !important;
+      border-color: var(--border) !important;
+    }
+
+    .swagger-ui .btn {
+      color: var(--text) !important;
+    }
+
+    .swagger-ui .topbar { display: none !important; }
+
+    #swagger-ui { padding-bottom: 3rem; }
+  </style>
+</head>
+<body>
+
+  <!-- ── Topbar ──────────────────────────────────────────────────────── -->
+  <nav class="topbar">
+    <a class="topbar-logo" href="index.html">abap-<span>adt</span>-api</a>
+    <span class="topbar-sep">/</span>
+    <span class="topbar-title">API Reference</span>
+    <span class="topbar-right">OpenAPI 3.0 &mdash; April 2026</span>
+  </nav>
+
+  <!-- ── Sidebar ─────────────────────────────────────────────────────── -->
+  <aside class="sidebar">
+    <div class="sidebar-group">
+      <div class="sidebar-label">Getting started</div>
+      <a href="index.html">Overview</a>
+      <a href="architecture.html">Architecture</a>
+    </div>
+    <div class="sidebar-group">
+      <div class="sidebar-label">Core concepts</div>
+      <a href="sessions.html">Sessions &amp; Auth</a>
+      <a href="upload.html">Upload &amp; Editing</a>
+      <a href="transports.html">Transports (CTS)</a>
+    </div>
+    <div class="sidebar-group">
+      <div class="sidebar-label">Integrations</div>
+      <a href="abapgit.html">abapGit</a>
+      <a href="atc.html">ATC / Code Inspector</a>
+      <a href="debugger.html">Debugger</a>
+    </div>
+    <div class="sidebar-group">
+      <div class="sidebar-label">Reference</div>
+      <a href="api-reference.html" class="active">API Reference</a>
+    </div>
+  </aside>
+
+  <!-- ── Main ────────────────────────────────────────────────────────── -->
+  <main class="main">
+    <div class="page-header">
+      <h1>API Reference</h1>
+      <p>Reverse-engineered OpenAPI 3.0 specification for the SAP ADT REST interface</p>
+    </div>
+
+    <div id="swagger-ui" class="swagger-ui-wrap"></div>
+  </main>
+
+  <script src="https://unpkg.com/swagger-ui-dist@5/swagger-ui-bundle.js"></script>
+  <script>
+    SwaggerUIBundle({
+      url: "openapi.yaml",
+      dom_id: "#swagger-ui",
+      presets: [SwaggerUIBundle.presets.apis, SwaggerUIBundle.SwaggerUIStandalonePreset],
+      layout: "BaseLayout",
+      deepLinking: true,
+      defaultModelsExpandDepth: 1,
+      defaultModelExpandDepth: 1,
+      displayRequestDuration: true,
+      filter: true,
+      syntaxHighlight: { theme: "agate" }
+    })
+  </script>
+</body>
+</html>

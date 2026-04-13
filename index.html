@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>abap-adt-api — Documentation</title>
+  <link rel="stylesheet" href="shared.css" />
+</head>
+<body>
+
+  <!-- ── Topbar ──────────────────────────────────────────────────────── -->
+  <nav class="topbar">
+    <a class="topbar-logo" href="index.html">abap-<span>adt</span>-api</a>
+    <span class="topbar-sep">/</span>
+    <span class="topbar-title">Documentation</span>
+    <span class="topbar-right">v1 &mdash; April 2026</span>
+  </nav>
+
+  <!-- ── Sidebar ─────────────────────────────────────────────────────── -->
+  <aside class="sidebar">
+    <div class="sidebar-group">
+      <div class="sidebar-label">Getting started</div>
+      <a href="index.html" class="active">Overview</a>
+      <a href="architecture.html">Architecture</a>
+    </div>
+    <div class="sidebar-group">
+      <div class="sidebar-label">Core concepts</div>
+      <a href="sessions.html">Sessions &amp; Auth</a>
+      <a href="upload.html">Upload &amp; Editing</a>
+      <a href="transports.html">Transports (CTS)</a>
+    </div>
+    <div class="sidebar-group">
+      <div class="sidebar-label">Integrations</div>
+      <a href="abapgit.html">abapGit</a>
+      <a href="atc.html">ATC / Code Inspector</a>
+      <a href="debugger.html">Debugger</a>
+    </div>
+    <div class="sidebar-group">
+      <div class="sidebar-label">Reference</div>
+      <a href="api-reference.html">API Reference</a>
+    </div>
+  </aside>
+
+  <!-- ── Main ────────────────────────────────────────────────────────── -->
+  <main class="main">
+
+    <div class="page-header">
+      <h1>abap-adt-api</h1>
+      <p>A TypeScript client for the SAP ABAP Development Tools (ADT) REST API</p>
+    </div>
+
+    <!-- What is it -->
+    <section>
+      <h2>What is abap-adt-api?</h2>
+      <p>
+        <strong style="color: var(--text-med)">abap-adt-api</strong> is a TypeScript library that
+        wraps the SAP ADT REST API exposed by ABAP application servers. It lets you read, write,
+        activate, and manage ABAP objects programmatically — without needing to open SAP GUI or
+        the Eclipse-based ABAP Development Tools IDE.
+      </p>
+      <p>
+        The library targets Node.js tooling such as editor extensions (VS Code ABAP Remote FS),
+        CI/CD pipelines, and custom developer tools that need to talk directly to a live SAP system.
+      </p>
+    </section>
+
+    <!-- Capabilities at a glance -->
+    <section>
+      <h2>Capabilities</h2>
+      <div class="card-grid">
+        <a class="card" href="upload.html">
+          <div class="card-icon">&#8679;</div>
+          <h3>Upload &amp; Editing</h3>
+          <p>Write ABAP source and DDIC objects back to SAP with lock/unlock and activation.</p>
+        </a>
+        <a class="card" href="sessions.html">
+          <div class="card-icon">&#128274;</div>
+          <h3>Sessions &amp; Auth</h3>
+          <p>Stateful/stateless sessions, CSRF token management, and basic auth.</p>
+        </a>
+        <a class="card" href="transports.html">
+          <div class="card-icon">&#128230;</div>
+          <h3>Transports (CTS)</h3>
+          <p>Create, release, and manage change transport requests.</p>
+        </a>
+        <a class="card" href="abapgit.html">
+          <div class="card-icon">&#127807;</div>
+          <h3>abapGit</h3>
+          <p>Link packages to git repositories, push, pull, and switch branches.</p>
+        </a>
+        <a class="card" href="atc.html">
+          <div class="card-icon">&#10003;</div>
+          <h3>ATC / Code Inspector</h3>
+          <p>Run automated code checks and retrieve findings programmatically.</p>
+        </a>
+        <a class="card" href="debugger.html">
+          <div class="card-icon">&#128027;</div>
+          <h3>Debugger</h3>
+          <p>Attach to ABAP debug sessions, step through code, inspect variables.</p>
+        </a>
+      </div>
+    </section>
+
+    <!-- API surface quick view -->
+    <section>
+      <h2>API surface — source modules</h2>
+      <p>The library is organised around feature modules under <code>src/api/</code>:</p>
+      <table>
+        <tr><th>Module</th><th>Responsibility</th></tr>
+        <tr>
+          <td><span class="file-ref">objectcontents.ts</span></td>
+          <td>Read &amp; write source, lock/unlock, DDIC domain/data-element writes</td>
+        </tr>
+        <tr>
+          <td><span class="file-ref">objectcreator.ts</span></td>
+          <td>Create and delete ABAP repository objects (programs, classes, tables, …)</td>
+        </tr>
+        <tr>
+          <td><span class="file-ref">activate.ts</span></td>
+          <td>Single and batch activation (compilation) of inactive objects</td>
+        </tr>
+        <tr>
+          <td><span class="file-ref">transports.ts</span></td>
+          <td>Full CTS transport lifecycle — create, check, release, delete</td>
+        </tr>
+        <tr>
+          <td><span class="file-ref">abapgit.ts</span></td>
+          <td>abapGit ADT extension — repo management, push/pull, branch switching</td>
+        </tr>
+        <tr>
+          <td><span class="file-ref">search.ts</span></td>
+          <td>Quick and full-text object search</td>
+        </tr>
+        <tr>
+          <td><span class="file-ref">objectstructure.ts</span></td>
+          <td>Object metadata, include structure, node navigation</td>
+        </tr>
+        <tr>
+          <td><span class="file-ref">revisions.ts</span></td>
+          <td>Source history and diff retrieval</td>
+        </tr>
+        <tr>
+          <td><span class="file-ref">atc.ts</span></td>
+          <td>ABAP Test Cockpit / Code Inspector checks</td>
+        </tr>
+        <tr>
+          <td><span class="file-ref">debugger.ts</span></td>
+          <td>Debug session attachment and control</td>
+        </tr>
+        <tr>
+          <td><span class="file-ref">syntax.ts</span></td>
+          <td>Syntax check and code completion</td>
+        </tr>
+        <tr>
+          <td><span class="file-ref">traces.ts</span></td>
+          <td>Runtime trace recording and retrieval</td>
+        </tr>
+        <tr>
+          <td><span class="file-ref">refactor.ts</span></td>
+          <td>Rename and other refactoring operations</td>
+        </tr>
+        <tr>
+          <td><span class="file-ref">cds.ts</span></td>
+          <td>CDS / Core Data Services specific helpers</td>
+        </tr>
+        <tr>
+          <td><span class="file-ref">unittest.ts</span></td>
+          <td>ABAP Unit test execution and result parsing</td>
+        </tr>
+        <tr>
+          <td><span class="file-ref">discovery.ts</span></td>
+          <td>ADT service discovery and feature detection</td>
+        </tr>
+        <tr>
+          <td><span class="file-ref">AdtHTTP.ts</span></td>
+          <td>HTTP layer — session state, CSRF, request dispatch</td>
+        </tr>
+      </table>
+    </section>
+
+    <!-- HTTP methods overview -->
+    <section>
+      <h2>HTTP method conventions</h2>
+      <p>The client follows standard REST semantics against SAP ADT endpoints:</p>
+      <table>
+        <tr><th>Method</th><th>Used for</th></tr>
+        <tr>
+          <td><span class="pill get">GET</span></td>
+          <td>Reading source, object metadata, search results, transport lists</td>
+        </tr>
+        <tr>
+          <td><span class="pill post">POST</span></td>
+          <td>Locking, unlocking, activating, creating objects, transport operations, abapGit actions</td>
+        </tr>
+        <tr>
+          <td><span class="pill put">PUT</span></td>
+          <td>Writing source code, DDIC XML payloads, transport config</td>
+        </tr>
+        <tr>
+          <td><span class="pill del">DELETE</span></td>
+          <td>Deleting repository objects, deleting transports, unlinking abapGit repos</td>
+        </tr>
+      </table>
+    </section>
+
+    <div class="page-footer">
+      Documentation generated from source in <code>abap-adt-api/src/</code> &mdash; April 2026
+    </div>
+
+  </main>
+</body>
+</html>

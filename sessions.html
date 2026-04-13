@@ -1,0 +1,392 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Sessions &amp; Auth — abap-adt-api</title>
+  <link rel="stylesheet" href="shared.css" />
+</head>
+<body>
+
+  <!-- ── Topbar ──────────────────────────────────────────────────────── -->
+  <nav class="topbar">
+    <a class="topbar-logo" href="index.html">abap-<span>adt</span>-api</a>
+    <span class="topbar-sep">/</span>
+    <span class="topbar-title">Sessions &amp; Auth</span>
+    <span class="topbar-right">v1 &mdash; April 2026</span>
+  </nav>
+
+  <!-- ── Sidebar ─────────────────────────────────────────────────────── -->
+  <aside class="sidebar">
+    <div class="sidebar-group">
+      <div class="sidebar-label">Getting started</div>
+      <a href="index.html">Overview</a>
+      <a href="architecture.html">Architecture</a>
+    </div>
+    <div class="sidebar-group">
+      <div class="sidebar-label">Core concepts</div>
+      <a href="sessions.html" class="active">Sessions &amp; Auth</a>
+      <a href="upload.html">Upload &amp; Editing</a>
+      <a href="transports.html">Transports (CTS)</a>
+    </div>
+    <div class="sidebar-group">
+      <div class="sidebar-label">Integrations</div>
+      <a href="abapgit.html">abapGit</a>
+      <a href="atc.html">ATC / Code Inspector</a>
+      <a href="debugger.html">Debugger</a>
+    </div>
+    <div class="sidebar-group">
+      <div class="sidebar-label">Reference</div>
+      <a href="api-reference.html">API Reference</a>
+    </div>
+  </aside>
+
+  <!-- ── Main ────────────────────────────────────────────────────────── -->
+  <main class="main">
+
+    <div class="page-header">
+      <h1>Sessions &amp; Auth</h1>
+      <p>How the client authenticates, manages cookies, CSRF tokens, and session state</p>
+    </div>
+
+    <!-- ── 1. Authentication ───────────────────────────────────────── -->
+    <section id="auth">
+      <h2>Authentication</h2>
+      <p>
+        The client supports two authentication methods, both configured at construction time
+        via <code>ADTClient</code>. <span class="file-ref">src/AdtClient.ts:315</span>
+      </p>
+
+      <h3>Basic auth (username + password)</h3>
+      <pre><code><span class="kw">const</span> client = <span class="kw">new</span> <span class="fn">ADTClient</span>(
+  <span class="str">"https://my-sap-system:8000"</span>,
+  <span class="str">"MYUSER"</span>,
+  <span class="str">"password"</span>,
+  <span class="str">"001"</span>,         <span class="cm">// SAP client / mandant</span>
+  <span class="str">"EN"</span>          <span class="cm">// language</span>
+)
+<span class="kw">await</span> client.<span class="fn">login</span>()</code></pre>
+
+      <h3>OAuth / Bearer token</h3>
+      <p>
+        Pass a <code>BearerFetcher</code> callback instead of a password string. It is called
+        lazily before any request that needs a token and the result is cached until the next
+        login. <span class="file-ref">src/AdtHTTP.ts:339</span>
+      </p>
+      <pre><code><span class="kw">const</span> client = <span class="kw">new</span> <span class="fn">ADTClient</span>(
+  <span class="str">"https://my-sap-system:8000"</span>,
+  <span class="str">"MYUSER"</span>,
+  () => <span class="fn">fetchTokenFromIdp</span>(),   <span class="cm">// BearerFetcher — async () => string</span>
+  <span class="str">"001"</span>,
+  <span class="str">"EN"</span>
+)</code></pre>
+
+      <p>
+        The SAP client number (<code>001</code>) and language are appended as
+        <code>sap-client</code> and <code>sap-language</code> query parameters on every
+        request. <span class="file-ref">src/AdtHTTP.ts:225</span>
+      </p>
+    </section>
+
+    <!-- ── 2. Login flow ──────────────────────────────────────────── -->
+    <section id="login">
+      <h2>Login flow</h2>
+      <p>
+        <code>login()</code> performs a single bootstrapping request that seeds both the
+        cookie jar and the CSRF token in one shot.
+        <span class="file-ref">src/AdtHTTP.ts:214</span>
+      </p>
+
+      <ol class="steps">
+        <li>Sets the internal CSRF token to the sentinel value <code>"fetch"</code></li>
+        <li>Makes a <span class="pill get">GET</span> to <code>/sap/bc/adt/compatibility/graph</code> with <code>X-CSRF-Token: fetch</code> and basic auth / bearer in the <code>Authorization</code> header</li>
+        <li>SAP responds with <code>Set-Cookie</code> headers and <code>X-CSRF-Token: &lt;real-token&gt;</code></li>
+        <li>Cookies are stored in the internal cookie jar; the real token replaces <code>"fetch"</code> in <code>commonHeaders</code></li>
+      </ol>
+
+      <p>
+        All subsequent requests automatically include the stored cookies as a
+        <code>Cookie</code> header and the cached CSRF token as
+        <code>X-CSRF-Token</code> — no further login calls are needed until the session
+        expires.
+      </p>
+
+      <div class="callout">
+        Login is also called automatically on the first request if <code>login()</code>
+        was never called explicitly. Concurrent calls are deduplicated — only one login
+        request ever runs at a time. <span class="file-ref">src/AdtHTTP.ts:215</span>
+      </div>
+    </section>
+
+    <!-- ── 3. What gets sent on every request ─────────────────────── -->
+    <section id="headers">
+      <h2>What gets sent on every request</h2>
+      <p>
+        All four of these are assembled in <code>AdtHTTP.request()</code> before dispatch.
+        <span class="file-ref">src/AdtHTTP.ts:322</span>
+      </p>
+
+      <table>
+        <tr><th>Header</th><th>Value</th><th>Purpose</th></tr>
+        <tr>
+          <td><code>Authorization</code></td>
+          <td><code>Basic &lt;base64&gt;</code> or <code>Bearer &lt;token&gt;</code></td>
+          <td>Credential proof on every request</td>
+        </tr>
+        <tr>
+          <td><code>X-CSRF-Token</code></td>
+          <td>Opaque token returned at login</td>
+          <td>SAP's CSRF protection — required on all mutating requests</td>
+        </tr>
+        <tr>
+          <td><code>X-sap-adt-sessiontype</code></td>
+          <td><code>stateful</code>, <code>stateless</code>, or <code>""</code></td>
+          <td>Tells the server whether to maintain server-side session state</td>
+        </tr>
+        <tr>
+          <td><code>Cookie</code></td>
+          <td>All cookies from the jar, semicolon-separated</td>
+          <td>Carries the SAP session ID (<code>SAP_SESSIONID_*</code>) back to the server</td>
+        </tr>
+      </table>
+
+      <div class="callout warn">
+        The <code>Cookie</code> header is only set manually in Node.js environments
+        (<code>runningInNode</code> check). In a browser the browser handles cookies
+        automatically, so the client skips this step to avoid conflicts.
+        <span class="file-ref">src/AdtHTTP.ts:324</span>
+      </div>
+    </section>
+
+    <!-- ── 4. CSRF token ──────────────────────────────────────────── -->
+    <section id="csrf">
+      <h2>CSRF token lifecycle</h2>
+      <p>
+        SAP ADT requires a valid <code>X-CSRF-Token</code> on all <code>POST</code>,
+        <code>PUT</code>, and <code>DELETE</code> requests. The client manages this
+        automatically. <span class="file-ref">src/AdtHTTP.ts:36</span>
+      </p>
+
+      <table>
+        <tr><th>State</th><th>Token value</th><th>Meaning</th></tr>
+        <tr>
+          <td>Pre-login</td>
+          <td><code>"fetch"</code></td>
+          <td>Sentinel — triggers a login cycle on next request</td>
+        </tr>
+        <tr>
+          <td>Logged in</td>
+          <td>Opaque string from SAP</td>
+          <td>Sent as-is on every request</td>
+        </tr>
+        <tr>
+          <td>Token rejected (403)</td>
+          <td>Reset to <code>"fetch"</code></td>
+          <td>Triggers re-login in stateless mode only</td>
+        </tr>
+        <tr>
+          <td>Session timeout (400)</td>
+          <td>Reset to <code>"fetch"</code></td>
+          <td>Treated the same as a CSRF error</td>
+        </tr>
+      </table>
+
+      <p>
+        A CSRF error is identified by either a <code>403</code> with
+        <code>X-CSRF-Token: Required</code> in the response, or a <code>400</code>
+        with status text <code>"Session timed out"</code>.
+        <span class="file-ref">src/AdtException.ts:166</span>
+      </p>
+
+      <div class="callout warn">
+        In <strong>stateful</strong> mode the client does <em>not</em> auto-retry on CSRF
+        or 401 errors — the lock state on the server would be lost. You must handle
+        re-login and re-locking manually.
+        <span class="file-ref">src/AdtHTTP.ts:272</span>
+      </div>
+    </section>
+
+    <!-- ── 5. Cookie jar ─────────────────────────────────────────── -->
+    <section id="cookies">
+      <h2>Cookie jar</h2>
+      <p>
+        The client maintains a simple <code>Map&lt;string, string&gt;</code> as a cookie jar.
+        <span class="file-ref">src/AdtHTTP.ts:238</span>
+      </p>
+      <ul>
+        <li>On every response, <code>Set-Cookie</code> headers are parsed and stored (path attributes stripped)</li>
+        <li>On every request, all cookies are serialised into a single <code>Cookie: key=value; key2=value2</code> header</li>
+        <li>The jar is cleared on <code>login()</code> (fresh session) and on <code>logout()</code></li>
+      </ul>
+
+      <p>
+        The session cookie SAP sets is named <code>SAP_SESSIONID_&lt;SID&gt;_&lt;client&gt;</code>.
+        The client exposes it via:
+      </p>
+      <pre><code><span class="kw">const</span> id = client.sessionID   <span class="cm">// ["SAP_SESSIONID_NPL_001", "&lt;value&gt;"] or ""</span>
+<span class="cm">// src/AdtClient.ts:445 — parses the cookie jar for SAP_SESSIONID</span></code></pre>
+    </section>
+
+    <!-- ── 6. Session types ───────────────────────────────────────── -->
+    <section id="session-types">
+      <h2>Session types</h2>
+      <p>
+        The <code>X-sap-adt-sessiontype</code> header tells the SAP server whether to keep
+        state between requests. The client exposes this as the <code>stateful</code> property.
+        <span class="file-ref">src/AdtHTTP.ts:44</span>
+      </p>
+
+      <table>
+        <tr><th>Mode</th><th>Header sent</th><th>Server behaviour</th><th>When to use</th></tr>
+        <tr>
+          <td><code>session_types.stateless</code></td>
+          <td><code>stateless</code></td>
+          <td>Each request is independent; session state discarded after response</td>
+          <td>Reads, object creation, anything that doesn't need a lock</td>
+        </tr>
+        <tr>
+          <td><code>session_types.stateful</code></td>
+          <td><code>stateful</code></td>
+          <td>Server ties all requests to the same session; locks are held between calls</td>
+          <td>Any write that requires lock → write → unlock</td>
+        </tr>
+        <tr>
+          <td><code>session_types.keep</code> (<code>""</code>)</td>
+          <td><em>(empty string)</em></td>
+          <td>Server preserves whatever session type was previously negotiated</td>
+          <td>Mid-sequence requests where you don't want to change session type</td>
+        </tr>
+      </table>
+
+      <div class="callout">
+        <strong>isStateful</strong> returns <code>true</code> if mode is explicitly
+        <code>stateful</code>, OR if mode is <code>keep</code> and the last negotiated
+        session was stateful. This lets you check whether locks will actually be held
+        without tracking mode changes manually.
+        <span class="file-ref">src/AdtHTTP.ts:159</span>
+      </div>
+
+      <p>The recommended pattern when writing — save and restore the previous mode:</p>
+      <pre><code><span class="kw">const</span> prevstate = c.stateful
+<span class="kw">try</span> {
+  c.stateful = session_types.stateful    <span class="cm">// → X-sap-adt-sessiontype: stateful</span>
+  <span class="kw">const</span> handle = <span class="kw">await</span> c.<span class="fn">lock</span>(path)
+  <span class="kw">await</span> c.<span class="fn">setObjectSource</span>(path, source, handle.LOCK_HANDLE)
+  <span class="kw">await</span> c.<span class="fn">unLock</span>(path, handle.LOCK_HANDLE)
+} <span class="kw">finally</span> {
+  c.stateful = prevstate                 <span class="cm">// restore whatever it was before</span>
+}</code></pre>
+    </section>
+
+    <!-- ── 7. dropSession vs logout ──────────────────────────────── -->
+    <section id="drop-vs-logout">
+      <h2>dropSession vs logout</h2>
+      <p>These are distinct operations and should not be used interchangeably.</p>
+
+      <table>
+        <tr><th>Method</th><th>What it does</th><th>When to use</th></tr>
+        <tr>
+          <td><code>dropSession()</code></td>
+          <td>
+            Sets mode to <code>stateless</code>, then makes a
+            <span class="pill get">GET</span> to <code>/sap/bc/adt/compatibility/graph</code>
+            — this signals the server to release the stateful session slot without
+            invalidating credentials. Cookies and CSRF token are kept.
+            <span class="file-ref">src/AdtHTTP.ts:253</span>
+          </td>
+          <td>After a lock/write/unlock cycle — you want to stay logged in but release the server-side session</td>
+        </tr>
+        <tr>
+          <td><code>logout()</code></td>
+          <td>
+            Sets mode to <code>stateless</code>, calls
+            <code>/sap/public/bc/icf/logoff</code>, then clears credentials, cookies,
+            and resets the CSRF token to <code>"fetch"</code>.
+            <span class="file-ref">src/AdtHTTP.ts:242</span>
+          </td>
+          <td>End of session — full teardown</td>
+        </tr>
+      </table>
+    </section>
+
+    <!-- ── 8. Stateless clone ────────────────────────────────────── -->
+    <section id="stateless-clone">
+      <h2>Stateless clone</h2>
+      <p>
+        Some operations (like <code>createObject</code>) leave the server in an inconsistent
+        state if called on a stateful session. The <code>statelessClone</code> property
+        provides a separate client instance using the same credentials but always in stateless
+        mode. <span class="file-ref">src/AdtClient.ts:371</span>
+      </p>
+      <pre><code><span class="cm">// statelessClone is lazily created and cached</span>
+<span class="kw">await</span> c.statelessClone.<span class="fn">createObject</span>(options)
+
+<span class="cm">// clones cannot be set to stateful — throws AdtException</span>
+c.statelessClone.stateful = session_types.stateful  <span class="cm">// ✗ throws</span></code></pre>
+
+      <p>
+        The clone logs in independently with its own cookie jar and CSRF token. If the main
+        client used a <code>BearerFetcher</code>, the same fetcher callback is reused so
+        token refresh is handled consistently.
+      </p>
+    </section>
+
+    <!-- ── 9. Keep-alive ─────────────────────────────────────────── -->
+    <section id="keepalive">
+      <h2>Keep-alive</h2>
+      <p>
+        SAP systems time out idle sessions (typically after a few minutes). An optional
+        keep-alive timer can be enabled at construction time.
+        <span class="file-ref">src/AdtHTTP.ts:210</span>
+      </p>
+      <pre><code><span class="kw">const</span> client = <span class="kw">new</span> <span class="fn">ADTClient</span>(url, user, pw, <span class="str">"001"</span>, <span class="str">"EN"</span>, {
+  keepAlive: <span class="kw">true</span>   <span class="cm">// fires a ping every 120 000 ms (2 minutes)</span>
+})</code></pre>
+      <p>
+        When active, the client sends a lightweight request every 2 minutes only if it has
+        not made any other request in that window (<code>needKeepalive</code> flag). This
+        prevents unnecessary traffic during active use.
+        <span class="file-ref">src/AdtHTTP.ts:283</span>
+      </p>
+    </section>
+
+    <!-- ── 10. Error handling ────────────────────────────────────── -->
+    <section id="errors">
+      <h2>Auth error handling</h2>
+
+      <table>
+        <tr><th>Error</th><th>Condition</th><th>Stateless behaviour</th><th>Stateful behaviour</th></tr>
+        <tr>
+          <td><code>401 Unauthorized</code></td>
+          <td>Bad or expired credentials</td>
+          <td>Auto re-login, retry request once</td>
+          <td>Throws — no retry</td>
+        </tr>
+        <tr>
+          <td><code>403</code> + <code>X-CSRF-Token: Required</code></td>
+          <td>Token expired or missing</td>
+          <td>Auto re-login, retry request once</td>
+          <td>Throws — no retry</td>
+        </tr>
+        <tr>
+          <td><code>400 Session timed out</code></td>
+          <td>Stateful session slot expired on server</td>
+          <td>Auto re-login, retry request once</td>
+          <td>Throws — no retry</td>
+        </tr>
+      </table>
+
+      <p>
+        The auto-retry path calls <code>login()</code> to refresh cookies and the CSRF token,
+        then replays the original request exactly once. If it fails again, the error is thrown.
+        <span class="file-ref">src/AdtHTTP.ts:263</span>
+      </p>
+    </section>
+
+    <div class="page-footer">
+      Analysis based on source code in <code>abap-adt-api/src/</code> &mdash; April 2026
+    </div>
+
+  </main>
+</body>
+</html>
