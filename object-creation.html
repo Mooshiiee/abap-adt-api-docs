@@ -1,0 +1,466 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Object Creation — abap-adt-api</title>
+  <link rel="stylesheet" href="shared.css" />
+</head>
+<body>
+
+  <!-- ── Topbar ──────────────────────────────────────────────────────── -->
+  <nav class="topbar">
+    <a class="topbar-logo" href="index.html">abap-<span>adt</span>-api</a>
+    <span class="topbar-sep">/</span>
+    <span class="topbar-title">Object Creation</span>
+    <span class="topbar-right">v1 &mdash; April 2026</span>
+  </nav>
+
+  <!-- ── Sidebar ─────────────────────────────────────────────────────── -->
+  <aside class="sidebar">
+    <div class="sidebar-group">
+      <div class="sidebar-label">Getting started</div>
+      <a href="index.html">Overview</a>
+      <a href="architecture.html">Architecture</a>
+    </div>
+    <div class="sidebar-group">
+      <div class="sidebar-label">Core concepts</div>
+      <a href="sessions.html">Sessions &amp; Auth</a>
+      <a href="upload.html">Upload &amp; Editing</a>
+      <a href="object-creation.html" class="active">Object Creation</a>
+      <a href="transports.html">Transports (CTS)</a>
+    </div>
+    <div class="sidebar-group">
+      <div class="sidebar-label">Integrations</div>
+      <a href="abapgit.html">abapGit</a>
+      <a href="atc.html">ATC / Code Inspector</a>
+      <a href="debugger.html">Debugger</a>
+    </div>
+    <div class="sidebar-group">
+      <div class="sidebar-label">Reference</div>
+      <a href="api-reference.html">API Reference</a>
+    </div>
+  </aside>
+
+  <!-- ── Main ────────────────────────────────────────────────────────── -->
+  <main class="main">
+
+    <div class="page-header">
+      <h1>Object Creation</h1>
+      <p>Creating, validating, and deleting ABAP repository objects via ADT</p>
+    </div>
+
+    <!-- ── 1. Overview ────────────────────────────────────────────── -->
+    <section id="overview">
+      <h2>Overview</h2>
+      <p>
+        Object creation in ADT is a single <code>POST</code> with an XML body — no lock is
+        required. The URL and body structure vary by object type but follow a consistent
+        pattern driven by the <code>CreatableTypes</code> map.
+        <span class="file-ref">src/api/objectcreator.ts:359</span>
+      </p>
+      <div class="callout">
+        Unlike writes to existing objects, <strong>creation does not require a lock</strong>.
+        However, it must be called on a <strong>stateless clone</strong> — calling it on a
+        stateful session leaves the server in an inconsistent state.
+        <span class="file-ref">src/test/disruptive.test.ts:67</span>
+      </div>
+      <pre><code><span class="cm">// From disruptive.test.ts — always use statelessClone for createObject</span>
+<span class="kw">await</span> c.statelessClone.<span class="fn">createObject</span>(options)</code></pre>
+    </section>
+
+    <!-- ── 2. createObject ────────────────────────────────────────── -->
+    <section id="create-object">
+      <h2>createObject</h2>
+      <p>
+        The main creation function. Looks up the object type in <code>CreatableTypes</code>,
+        builds the XML body, and POSTs to the type's creation endpoint.
+        <span class="file-ref">src/api/objectcreator.ts:305</span>
+      </p>
+      <pre><code><span class="kw">export async function</span> <span class="fn">createObject</span>(
+  h: <span class="ty">AdtHTTP</span>,
+  options: <span class="ty">NewObjectOptions</span> | <span class="ty">NewPackageOptions</span>
+) {
+  <span class="kw">const</span> ot = CreatableTypes.<span class="fn">get</span>(options.objtype)   <span class="cm">// look up type metadata</span>
+  <span class="kw">const</span> url = <span class="str">"/sap/bc/adt/"</span> + <span class="fn">sprintf</span>(ot.creationPath, <span class="fn">encodeURIComponent</span>(options.parentName))
+  options.responsible = (options.responsible || h.username).<span class="fn">toUpperCase</span>()
+  <span class="kw">const</span> body = <span class="fn">createBody</span>(options, ot)          <span class="cm">// XML body, varies by type</span>
+  <span class="kw">const</span> qs: <span class="ty">any</span> = {}
+  <span class="kw">if</span> (options.transport) qs.corrNr = options.transport
+
+  <span class="kw">await</span> h.<span class="fn">request</span>(url, {
+    body,
+    headers: { <span class="str">"Content-Type"</span>: <span class="str">"application/*"</span> },
+    method: <span class="str">"POST"</span>,
+    qs
+  })
+}</code></pre>
+
+      <h3>NewObjectOptions</h3>
+      <p>The base options interface used for all non-package object types. <span class="file-ref">src/api/objectcreator.ts:79</span></p>
+      <table>
+        <tr><th>Field</th><th>Required</th><th>Notes</th></tr>
+        <tr><td><code>objtype</code></td><td>Yes</td><td>Type ID string — see full table below</td></tr>
+        <tr><td><code>name</code></td><td>Yes</td><td>Object name in uppercase. Max length varies by type</td></tr>
+        <tr><td><code>parentName</code></td><td>Yes</td><td>Package name (e.g. <code>$TMP</code>) or function group name</td></tr>
+        <tr><td><code>parentPath</code></td><td>Yes</td><td>ADT URL of the parent package or function group</td></tr>
+        <tr><td><code>description</code></td><td>Yes</td><td>Short description, XML-entity-encoded automatically</td></tr>
+        <tr><td><code>transport</code></td><td>No</td><td>CTS transport number — sent as <code>corrNr</code> query param</td></tr>
+        <tr><td><code>responsible</code></td><td>No</td><td>Defaults to the logged-in username, uppercased</td></tr>
+        <tr><td><code>language</code></td><td>No</td><td>Defaults to <code>"EN"</code></td></tr>
+        <tr><td><code>masterLanguage</code></td><td>No</td><td>Defaults to <code>language</code></td></tr>
+        <tr><td><code>masterSystem</code></td><td>No</td><td>Optional — omitted from XML when empty</td></tr>
+      </table>
+    </section>
+
+    <!-- ── 3. Supported types ─────────────────────────────────────── -->
+    <section id="types">
+      <h2>Supported object types</h2>
+      <p>
+        Every supported type is registered in the <code>CreatableTypes</code> map at the
+        bottom of <span class="file-ref">src/api/objectcreator.ts:373</span>. Each entry
+        defines the creation endpoint, the XML root element, and the max name length.
+      </p>
+      <table>
+        <tr><th>Type ID</th><th>Label</th><th>ADT endpoint</th><th>Max name len</th></tr>
+        <tr><td><code>PROG/P</code></td><td>Program</td><td><code>/sap/bc/adt/programs/programs</code></td><td>30</td></tr>
+        <tr><td><code>PROG/I</code></td><td>Include</td><td><code>/sap/bc/adt/programs/includes</code></td><td>30</td></tr>
+        <tr><td><code>CLAS/OC</code></td><td>Class</td><td><code>/sap/bc/adt/oo/classes</code></td><td>30</td></tr>
+        <tr><td><code>INTF/OI</code></td><td>Interface</td><td><code>/sap/bc/adt/oo/interfaces</code></td><td>30</td></tr>
+        <tr><td><code>FUGR/F</code></td><td>Function group</td><td><code>/sap/bc/adt/functions/groups</code></td><td>26</td></tr>
+        <tr><td><code>FUGR/FF</code></td><td>Function module</td><td><code>/sap/bc/adt/functions/groups/{group}/fmodules</code></td><td>30</td></tr>
+        <tr><td><code>FUGR/I</code></td><td>Function group include</td><td><code>/sap/bc/adt/functions/groups/{group}/includes</code></td><td>3</td></tr>
+        <tr><td><code>DDLS/DF</code></td><td>CDS Data Definition</td><td><code>/sap/bc/adt/ddic/ddl/sources</code></td><td>30</td></tr>
+        <tr><td><code>DCLS/DL</code></td><td>CDS Access Control</td><td><code>/sap/bc/adt/acm/dcl/sources</code></td><td>30</td></tr>
+        <tr><td><code>DDLX/EX</code></td><td>CDS Metadata Extension</td><td><code>/sap/bc/adt/ddic/ddlx/sources</code></td><td>30</td></tr>
+        <tr><td><code>DDLA/ADF</code></td><td>CDS Annotation Definition</td><td><code>/sap/bc/adt/ddic/ddla/sources</code></td><td>30</td></tr>
+        <tr><td><code>TABL/DT</code></td><td>Transparent table</td><td><code>/sap/bc/adt/ddic/tables</code></td><td>16</td></tr>
+        <tr><td><code>TABL/DS</code></td><td>Structure</td><td><code>/sap/bc/adt/ddic/structures</code></td><td>30</td></tr>
+        <tr><td><code>DTEL/DE</code></td><td>Data Element</td><td><code>/sap/bc/adt/ddic/dataelements</code></td><td>30</td></tr>
+        <tr><td><code>DOMA/DD</code></td><td>Domain</td><td><code>/sap/bc/adt/ddic/domains</code></td><td>30</td></tr>
+        <tr><td><code>SRVD/SRV</code></td><td>Service Definition</td><td><code>/sap/bc/adt/ddic/srvd/sources</code></td><td>30</td></tr>
+        <tr><td><code>SRVB/SVB</code></td><td>Service Binding</td><td><code>/sap/bc/adt/businessservices/bindings</code></td><td>26</td></tr>
+        <tr><td><code>DEVC/K</code></td><td>Package</td><td><code>/sap/bc/adt/packages</code></td><td>30</td></tr>
+        <tr><td><code>AUTH</code></td><td>Authorization field</td><td><code>/sap/bc/adt/aps/iam/auth</code></td><td>10</td></tr>
+        <tr><td><code>SUSO/B</code></td><td>Authorization object</td><td><code>/sap/bc/adt/aps/iam/suso</code></td><td>10</td></tr>
+        <tr><td><code>MSAG/N</code></td><td>Message class</td><td><code>/sap/bc/adt/messageclass</code></td><td>20</td></tr>
+      </table>
+
+      <h3>Type families and body builders</h3>
+      <p>
+        Internally, <code>createBody()</code> dispatches to one of three XML serialisers
+        based on the type. <span class="file-ref">src/api/objectcreator.ts:218</span>
+      </p>
+      <table>
+        <tr><th>Builder</th><th>Used for</th><th>Key difference</th></tr>
+        <tr>
+          <td><code>createBodySimple</code></td>
+          <td>Most types</td>
+          <td>Standard XML with <code>adtcore:packageRef</code> as child. Includes language fields.</td>
+        </tr>
+        <tr>
+          <td><code>createBodyFunc</code></td>
+          <td><code>FUGR/FF</code>, <code>FUGR/I</code></td>
+          <td>Uses <code>adtcore:containerRef</code> pointing to the parent function group instead of a package ref. No language fields.</td>
+        </tr>
+        <tr>
+          <td><code>createBodyPackage</code></td>
+          <td><code>DEVC/K</code></td>
+          <td>Requires extra fields: <code>swcomp</code>, <code>transportLayer</code>, <code>packagetype</code>. Uses <code>NewPackageOptions</code>.</td>
+        </tr>
+        <tr>
+          <td><code>createBodyBinding</code></td>
+          <td><code>SRVB/SVB</code></td>
+          <td>Embeds service definition reference and binding type. Requires <code>NewBindingOptions</code>.</td>
+        </tr>
+      </table>
+    </section>
+
+    <!-- ── 4. Type-specific examples ─────────────────────────────── -->
+    <section id="examples">
+      <h2>Examples from tests</h2>
+
+      <h3>Program — PROG/P</h3>
+      <p><span class="file-ref">src/test/disruptive.test.ts:142</span></p>
+      <pre><code><span class="kw">await</span> c.statelessClone.<span class="fn">createObject</span>({
+  objtype:     <span class="str">"PROG/P"</span>,
+  name:        <span class="str">"ZADTTEST_TEMPORARY"</span>,
+  parentName:  <span class="str">"$TMP"</span>,
+  parentPath:  <span class="str">"/sap/bc/adt/packages/$TMP"</span>,
+  description: <span class="str">"temporary test program"</span>
+})
+<span class="cm">// POSTs to: /sap/bc/adt/programs/programs</span></code></pre>
+
+      <h3>Class — CLAS/OC</h3>
+      <p><span class="file-ref">src/test/disruptive.test.ts:473</span></p>
+      <pre><code><span class="kw">await</span> c.<span class="fn">createObject</span>(
+  <span class="str">"CLAS/OC"</span>,
+  <span class="str">"ZADTFOOBARTESTTCINCL"</span>,
+  <span class="str">"$TMP"</span>,
+  <span class="str">"test with test classes include"</span>,
+  <span class="str">"/sap/bc/adt/packages/$TMP"</span>
+)
+<span class="cm">// POSTs to: /sap/bc/adt/oo/classes</span></code></pre>
+
+      <h3>Interface — INTF/OI</h3>
+      <p><span class="file-ref">src/test/disruptive.test.ts:178</span></p>
+      <pre><code><span class="kw">await</span> c.<span class="fn">createObject</span>(
+  <span class="str">"INTF/OI"</span>,
+  <span class="str">"YIF_ADTNPM_FOOBAR"</span>,
+  <span class="str">"$TMP"</span>,
+  <span class="str">"test object for ADT API"</span>,
+  <span class="str">"/sap/bc/adt/packages/$TMP"</span>
+)
+<span class="cm">// POSTs to: /sap/bc/adt/oo/interfaces</span></code></pre>
+
+      <h3>Function group + module — FUGR/F and FUGR/FF</h3>
+      <p>
+        Function modules are child objects of a function group. The group must be created
+        first; the module's <code>parentName</code> and <code>parentPath</code> reference
+        the group, not the package. <span class="file-ref">src/test/disruptive.test.ts:110</span>
+      </p>
+      <pre><code><span class="cm">// 1. Create the function group first</span>
+<span class="kw">await</span> c.<span class="fn">createObject</span>({
+  objtype:     <span class="str">"FUGR/F"</span>,
+  name:        <span class="str">"Y_ADTNPM_FOOBAR"</span>,
+  parentName:  <span class="str">"$TMP"</span>,
+  parentPath:  <span class="str">"/sap/bc/adt/packages/$TMP"</span>,
+  description: <span class="str">"test object for ADT API"</span>
+})
+<span class="cm">// POSTs to: /sap/bc/adt/functions/groups</span>
+
+<span class="cm">// 2. Create a function module inside it</span>
+<span class="kw">await</span> c.<span class="fn">createObject</span>({
+  objtype:     <span class="str">"FUGR/FF"</span>,
+  name:        <span class="str">"Y_ADTNPM_FOOBARFM"</span>,
+  parentName:  <span class="str">"Y_ADTNPM_FOOBAR"</span>,            <span class="cm">// function group name</span>
+  parentPath:  <span class="str">"/sap/bc/adt/functions/groups/y_adtnpm_foobar"</span>,
+  description: <span class="str">"test FM"</span>
+})
+<span class="cm">// POSTs to: /sap/bc/adt/functions/groups/y_adtnpm_foobar/fmodules</span></code></pre>
+
+      <h3>Package — DEVC/K</h3>
+      <p>
+        Packages require three extra fields and must use <code>NewPackageOptions</code>.
+        <span class="file-ref">src/test/disruptive.test.ts:329</span>
+      </p>
+      <pre><code><span class="kw">await</span> c.statelessClone.<span class="fn">createObject</span>({
+  objtype:        <span class="str">"DEVC/K"</span>,
+  name:           <span class="str">"$ADTAPIDUMMYPACKAGE"</span>,
+  parentName:     <span class="str">"$TMP"</span>,
+  parentPath:     <span class="str">"/sap/bc/adt/packages/$TMP"</span>,
+  description:    <span class="str">"test Package creation"</span>,
+  swcomp:         <span class="str">"LOCAL"</span>,         <span class="cm">// software component</span>
+  transportLayer: <span class="str">""</span>,              <span class="cm">// empty = no transport layer</span>
+  packagetype:    <span class="str">"development"</span>    <span class="cm">// "development" | "structure" | "main"</span>
+} <span class="kw">as</span> <span class="ty">NewPackageOptions</span>)
+<span class="cm">// POSTs to: /sap/bc/adt/packages</span></code></pre>
+
+      <h3>CDS objects — DDLS/DF, DCLS/DL, DDLX/EX</h3>
+      <p><span class="file-ref">src/test/disruptive.test.ts:282</span></p>
+      <pre><code><span class="cm">// CDS Access Control</span>
+<span class="kw">await</span> c.statelessClone.<span class="fn">createObject</span>({
+  objtype:     <span class="str">"DCLS/DL"</span>,
+  name:        <span class="str">"ZADTTESTCDSACCON"</span>,
+  parentName:  <span class="str">"$TMP"</span>,
+  parentPath:  <span class="str">"/sap/bc/adt/packages/$TMP"</span>,
+  description: <span class="str">"test CDS AC creation"</span>
+})
+<span class="cm">// POSTs to: /sap/bc/adt/acm/dcl/sources</span>
+
+<span class="cm">// CDS Metadata Extension</span>
+<span class="kw">await</span> c.statelessClone.<span class="fn">createObject</span>({
+  objtype:     <span class="str">"DDLX/EX"</span>,
+  name:        <span class="str">"ZADTTESTCDSMETA"</span>,
+  parentName:  <span class="str">"$TMP"</span>,
+  parentPath:  <span class="str">"/sap/bc/adt/packages/$TMP"</span>,
+  description: <span class="str">"test CDS AC creation"</span>
+})
+<span class="cm">// POSTs to: /sap/bc/adt/ddic/ddlx/sources</span>
+
+<span class="cm">// CDS Data Definition</span>
+<span class="kw">await</span> c.statelessClone.<span class="fn">createObject</span>({
+  objtype:     <span class="str">"DDLS/DF"</span>,
+  name:        <span class="str">"ZADT_TEST_DD"</span>,
+  parentName:  <span class="str">"$TMP"</span>,
+  parentPath:  <span class="str">"/sap/bc/adt/packages/$TMP"</span>,
+  description: <span class="str">"test CDS AC creation"</span>
+})
+<span class="cm">// POSTs to: /sap/bc/adt/ddic/ddl/sources</span></code></pre>
+    </section>
+
+    <!-- ── 5. Validation ─────────────────────────────────────────── -->
+    <section id="validation">
+      <h2>Validation before creation</h2>
+      <p>
+        Before creating an object, you can validate the proposed name and package against
+        server-side rules (naming conventions, namespace checks, duplicate detection).
+        <span class="file-ref">src/api/objectcreator.ts:279</span>
+      </p>
+      <pre><code><span class="kw">const</span> result = <span class="kw">await</span> c.<span class="fn">validateNewObject</span>({
+  objtype:     <span class="str">"PROG/P"</span>,
+  objname:     <span class="str">"ZADTTEST_TEMPORARY"</span>,
+  packagename: <span class="str">"$TMP"</span>,
+  description: <span class="str">"temporary test program"</span>
+})
+<span class="cm">// result: { success: boolean, SEVERITY?: string, SHORT_TEXT?: string }</span>
+<span class="cm">// throws AdtException directly if SEVERITY === "ERROR"</span></code></pre>
+
+      <p>
+        Validation POSTs to the type's <code>validationPath</code> with the options as
+        query parameters. The disruptive tests always validate before creating:
+        <span class="file-ref">src/test/disruptive.test.ts:64</span>
+      </p>
+      <pre><code><span class="kw">const</span> vresult = <span class="kw">await</span> c.<span class="fn">validateNewObject</span>(validateOptions)
+expect(vresult.success).<span class="fn">toBeTruthy</span>()
+<span class="kw">await</span> c.statelessClone.<span class="fn">createObject</span>(options)</code></pre>
+
+      <div class="callout warn">
+        Group types (<code>FUGR/FF</code>, <code>FUGR/I</code>) cannot be passed to
+        <code>validateNewObject</code> directly — the type system enforces this.
+        The test helper skips validation for group types via
+        <code>if (isGroupType(options.objtype)) return</code>.
+        <span class="file-ref">src/test/disruptive.test.ts:48</span>
+      </div>
+    </section>
+
+    <!-- ── 6. objectPath helper ───────────────────────────────────── -->
+    <section id="object-path">
+      <h2>objectPath helper</h2>
+      <p>
+        Derives the ADT URL for an object from its type and name without making any HTTP
+        request. Useful for constructing lock/write/delete URLs immediately after creation.
+        <span class="file-ref">src/api/objectcreator.ts:250</span>
+      </p>
+      <pre><code><span class="cm">// From NewObjectOptions</span>
+<span class="kw">const</span> url = <span class="fn">objectPath</span>({ objtype: <span class="str">"CLAS/OC"</span>, name: <span class="str">"ZMYCLASS"</span>, parentName: <span class="str">"$TMP"</span>, ... })
+<span class="cm">// → "/sap/bc/adt/oo/classes/ZMYCLASS"</span>
+
+<span class="cm">// Shorthand overloads</span>
+<span class="fn">objectPath</span>(<span class="str">"DEVC/K"</span>, <span class="str">"$MYPKG"</span>)
+<span class="cm">// → "/sap/bc/adt/packages/$MYPKG"</span>
+
+<span class="fn">objectPath</span>(<span class="str">"FUGR/FF"</span>, <span class="str">"MY_FM"</span>, <span class="str">"MY_GROUP"</span>)
+<span class="cm">// → "/sap/bc/adt/functions/groups/MY_GROUP/fmodules/MY_FM"</span></code></pre>
+    </section>
+
+    <!-- ── 7. Test include ────────────────────────────────────────── -->
+    <section id="test-include">
+      <h2>Adding a test class include</h2>
+      <p>
+        ABAP classes can have a dedicated unit-test include. This is a separate creation
+        step after the class exists — it requires a lock on the class and posts to the
+        class's <code>/includes</code> sub-resource.
+        <span class="file-ref">src/api/objectcreator.ts:331</span>
+      </p>
+      <pre><code><span class="cm">// From disruptive.test.ts:481</span>
+c.stateful = session_types.stateful
+<span class="kw">const</span> lock = <span class="kw">await</span> c.<span class="fn">lock</span>(clasurl)
+<span class="kw">await</span> c.<span class="fn">createTestInclude</span>(clas, lock.LOCK_HANDLE)
+<span class="cm">// POST /sap/bc/adt/oo/classes/{clas}/includes</span>
+<span class="cm">// Body: XML with class:includeType="testclasses"</span>
+
+<span class="cm">// Verify it was created by reading the source</span>
+<span class="kw">const</span> source = <span class="kw">await</span> c.<span class="fn">getObjectSource</span>(clasurl + <span class="str">"/includes/testclasses"</span>)</code></pre>
+
+      <div class="callout warn">
+        <code>createTestInclude</code> is the only creation call that <strong>requires a
+        lock</strong>. The lock handle is passed as a query parameter alongside the
+        optional transport number. <span class="file-ref">src/api/objectcreator.ts:346</span>
+      </div>
+    </section>
+
+    <!-- ── 8. Deletion ────────────────────────────────────────────── -->
+    <section id="deletion">
+      <h2>Deletion</h2>
+      <p>
+        Deleting an object requires locking it first, then sending a <code>DELETE</code>
+        request with the lock handle. The transport is optional.
+        <span class="file-ref">src/api/delete.ts:34</span>
+      </p>
+      <pre><code><span class="cm">// Pattern used throughout disruptive.test.ts</span>
+c.stateful = session_types.stateful
+<span class="kw">const</span> handle = <span class="kw">await</span> c.<span class="fn">lock</span>(objectUrl)
+<span class="kw">await</span> c.<span class="fn">deleteObject</span>(objectUrl, handle.LOCK_HANDLE)
+<span class="kw">await</span> c.<span class="fn">dropSession</span>()</code></pre>
+
+      <p>
+        In the tests this is wrapped in a <code>deleteObj</code> helper that swallows
+        errors when the object doesn't exist — useful for cleanup before and after test runs.
+        <span class="file-ref">src/test/disruptive.test.ts:29</span>
+      </p>
+      <pre><code><span class="kw">async function</span> <span class="fn">deleteObj</span>(object: <span class="ty">string</span>, c: <span class="ty">ADTClient</span>, rethrow = <span class="kw">false</span>) {
+  <span class="kw">try</span> {
+    c.stateful = session_types.stateful
+    <span class="kw">const</span> handle = <span class="kw">await</span> c.<span class="fn">lock</span>(object)
+    <span class="kw">await</span> c.<span class="fn">deleteObject</span>(object, handle.LOCK_HANDLE)
+  } <span class="kw">catch</span> (e) {
+    <span class="kw">if</span> (rethrow) <span class="kw">throw</span> e   <span class="cm">// rethrow=true when deletion must succeed</span>
+  }
+  <span class="kw">await</span> c.<span class="fn">dropSession</span>()
+}</code></pre>
+    </section>
+
+    <!-- ── 9. Full lifecycle ───────────────────────────────────────── -->
+    <section id="lifecycle">
+      <h2>Full lifecycle example</h2>
+      <p>
+        The <code>write_program</code> test demonstrates the complete lifecycle from
+        creation through write, read, and deletion in one flow.
+        <span class="file-ref">src/test/disruptive.test.ts:133</span>
+      </p>
+      <pre><code><span class="kw">const</span> name = <span class="str">"zadttest_temporary"</span>
+<span class="kw">const</span> path = <span class="str">"/sap/bc/adt/programs/programs/"</span> + name
+<span class="kw">const</span> main = path + <span class="str">"/source/main"</span>
+<span class="kw">const</span> source = <span class="str">`Report ${name}.\nwrite:/ 'Hello,World!'.`</span>
+
+<span class="cm">// 1. Delete any leftover from a previous run</span>
+<span class="kw">await</span> <span class="fn">deleteObj</span>(path, c)
+
+<span class="cm">// 2. Create</span>
+<span class="kw">await</span> c.<span class="fn">createObject</span>({ objtype: <span class="str">"PROG/P"</span>, name, parentName: <span class="str">"$TMP"</span>,
+  parentPath: <span class="str">"/sap/bc/adt/packages/$TMP"</span>, description: <span class="str">"temporary test program"</span> })
+
+<span class="cm">// 3. Lock and write source</span>
+c.stateful = session_types.stateful
+<span class="kw">const</span> handle = <span class="kw">await</span> c.<span class="fn">lock</span>(path)
+<span class="kw">await</span> c.<span class="fn">setObjectSource</span>(main, source, handle.LOCK_HANDLE)
+
+<span class="cm">// 4. Read back to verify</span>
+<span class="kw">const</span> newsource = <span class="kw">await</span> c.<span class="fn">getObjectSource</span>(main)
+
+<span class="cm">// 5. Delete (reuses the existing lock handle)</span>
+<span class="kw">await</span> c.<span class="fn">deleteObject</span>(path, handle.LOCK_HANDLE)
+<span class="kw">await</span> c.<span class="fn">unLock</span>(path, handle.LOCK_HANDLE)
+<span class="kw">await</span> c.<span class="fn">dropSession</span>()</code></pre>
+    </section>
+
+    <!-- ── 10. loadTypes ──────────────────────────────────────────── -->
+    <section id="load-types">
+      <h2>Querying available types from the server</h2>
+      <p>
+        The static <code>CreatableTypes</code> map covers known types, but you can also
+        query the live system for everything it supports — including capabilities per type.
+        <span class="file-ref">src/api/objectcreator.ts:234</span>
+      </p>
+      <pre><code><span class="kw">const</span> types = <span class="kw">await</span> c.<span class="fn">loadTypes</span>()
+<span class="cm">// POST /sap/bc/adt/repository/typestructure</span>
+<span class="cm">// returns ObjectType[] — includes CAPABILITIES, CATEGORY, URI_TEMPLATE, max lengths</span>
+
+<span class="cm">// Each ObjectType looks like:</span>
+<span class="cm">// {</span>
+<span class="cm">//   OBJECT_TYPE: "PROG/P",</span>
+<span class="cm">//   OBJECT_TYPE_LABEL: "Program",</span>
+<span class="cm">//   OBJNAME_MAXLENGTH: 30,</span>
+<span class="cm">//   CAPABILITIES: ["create", "delete", "display", ...],</span>
+<span class="cm">//   URI_TEMPLATE: "/sap/bc/adt/programs/programs/{name}",</span>
+<span class="cm">// }</span></code></pre>
+    </section>
+
+    <div class="page-footer">
+      Analysis based on <code>src/api/objectcreator.ts</code> and <code>src/test/disruptive.test.ts</code> &mdash; April 2026
+    </div>
+
+  </main>
+</body>
+</html>
