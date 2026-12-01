@@ -65,6 +65,27 @@
       </p>
     </section>
 
+    <!-- Getting started -->
+    <section>
+      <h2>Getting started</h2>
+      <p>Start a session with your SAP application server, then use the returned session cookie for ADT requests. Replace the host and client with your system details; keep credentials in environment variables.</p>
+      <pre><code>export SAP_USER='your-user'
+export SAP_PASSWORD='your-password'
+export SAP_HOST='https://sap.example.com'
+
+# Log in and save the SAP session cookie
+curl -i -u "$SAP_USER:$SAP_PASSWORD" \
+  -H 'x-csrf-token: fetch' \
+  -c sap-cookies.txt \
+  "$SAP_HOST/sap/bc/adt/compatibility/graph?sap-client=001&amp;sap-language=EN"
+
+# Make the first ADT call: discover available services
+curl -i -b sap-cookies.txt \
+  -H 'Accept: application/atomsvc+xml' \
+  "$SAP_HOST/sap/bc/adt/discovery?sap-client=001"</code></pre>
+      <p>The login response includes an <code>x-csrf-token</code> header. Reuse its value along with the cookie for POST, PUT, and DELETE requests; write operations also require a stateful session. See <a href="sessions.html">Sessions &amp; Auth</a> for details.</p>
+    </section>
+
     <!-- Capabilities at a glance -->
     <section>
       <h2>Capabilities</h2>
